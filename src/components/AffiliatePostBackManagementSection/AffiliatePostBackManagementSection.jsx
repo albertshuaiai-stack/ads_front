@@ -124,6 +124,87 @@ function loadTaskColumnOrder() {
   }
 }
 
+// 按 offer 行汇总投入产出; 利润/ROAS 由合计重算, 不能直接累加 / profit and ROAS are recomputed from the sums
+function sumOfferRows(rows) {
+  const totals = rows.reduce((acc, row) => ({
+    impressions: acc.impressions + asNumber(row.impressions),
+    adClicks: acc.adClicks + asNumber(row.adClicks),
+    adCostUsd: acc.adCostUsd + asNumber(row.adCostUsd),
+    orderCount: acc.orderCount + asNumber(row.orderCount),
+    orderAmount: acc.orderAmount + asNumber(row.orderAmount),
+    commission: acc.commission + asNumber(row.commission),
+  }), { impressions: 0, adClicks: 0, adCostUsd: 0, orderCount: 0, orderAmount: 0, commission: 0 })
+  totals.profitUsd = totals.commission - totals.adCostUsd
+  totals.roas = totals.adCostUsd > 0 ? totals.commission / totals.adCostUsd : null
+  return totals
+}
+
+// 按天/按周共用的 offer 明细表 / per-offer table shared by the By day and By week views
+function OfferPeriodTable({ rows, rowKeyPrefix, totalLabel, emptyText, showActiveDays, statusById }) {
+  const totals = useMemo(() => sumOfferRows(rows), [rows])
+  const columnCount = showActiveDays ? 12 : 11
+  return (
+    <div className="pb-table-wrap">
+      <table className="pb-table">
+        <thead>
+          <tr>
+            <th>Campaign / Offer</th>
+            <th>Task ID</th>
+            <th>Status</th>
+            {showActiveDays ? <th>Active Days</th> : null}
+            <th>Impressions</th>
+            <th>Ad Clicks</th>
+            <th>Ad Cost (USD)</th>
+            <th>Orders</th>
+            <th>GMV</th>
+            <th>Cashback (USD)</th>
+            <th>Profit (USD)</th>
+            <th>ROAS</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td className="pb-empty" colSpan={columnCount}>{emptyText}</td></tr>
+          ) : rows.map((row) => (
+            <tr key={`${rowKeyPrefix}-${row.campaignName}-${row.normalAdsId ?? 'x'}`}>
+              <td>{formatTableValue(row.campaignName)}</td>
+              <td>{formatTableValue(row.normalAdsId)}</td>
+              <td>{formatTableValue(row.taskStatus || statusById?.get(String(row.normalAdsId)))}</td>
+              {showActiveDays ? <td>{formatTableValue(row.activeDays)}</td> : null}
+              <td>{formatTableValue(row.impressions)}</td>
+              <td>{formatTableValue(row.adClicks)}</td>
+              <td>{formatMoney(row.adCostUsd)}</td>
+              <td>{formatTableValue(row.orderCount)}</td>
+              <td>{formatMoney(row.orderAmount)}</td>
+              <td>{formatMoney(row.commission)}</td>
+              <td className={asNumber(row.profitUsd) < 0 ? 'pb-negative' : ''}>{formatMoney(row.profitUsd)}</td>
+              <td>{formatRoas(row.roas)}</td>
+            </tr>
+          ))}
+        </tbody>
+        {rows.length > 0 ? (
+          <tfoot>
+            <tr>
+              <td>{totalLabel}</td>
+              <td></td>
+              <td></td>
+              {showActiveDays ? <td></td> : null}
+              <td>{formatTableValue(totals.impressions)}</td>
+              <td>{formatTableValue(totals.adClicks)}</td>
+              <td>{formatMoney(totals.adCostUsd)}</td>
+              <td>{formatTableValue(totals.orderCount)}</td>
+              <td>{formatMoney(totals.orderAmount)}</td>
+              <td>{formatMoney(totals.commission)}</td>
+              <td className={totals.profitUsd < 0 ? 'pb-negative' : ''}>{formatMoney(totals.profitUsd)}</td>
+              <td>{formatRoas(totals.roas)}</td>
+            </tr>
+          </tfoot>
+        ) : null}
+      </table>
+    </div>
+  )
+}
+
 function saveTaskColumnOrderToStorage(order) {
   try {
     window.localStorage.setItem(TASK_COLUMN_STORAGE_KEY, JSON.stringify(order))
@@ -181,6 +262,8 @@ function AffiliatePostBackManagementSection({
   const [statsView, setStatsView] = useState('all')
   // By day 视图选中的日期 / selected date in the By day view
   const [statsDailyDate, setStatsDailyDate] = useState('')
+  // By week 视图选中的周(weekFrom) / selected week start in the By week view
+  const [statsWeekFrom, setStatsWeekFrom] = useState('')
   const fileInputRef = useRef(null)
 
   const summaryClicks = useMemo(
@@ -400,20 +483,44 @@ function AffiliatePostBackManagementSection({
     () => dailyOfferRows.filter((row) => row.date === selectedDailyDate),
     [dailyOfferRows, selectedDailyDate],
   )
-  // 选中日期的合计行 / totals row for the selected day
-  const dailyTotals = useMemo(() => {
-    const totals = rowsForDate.reduce((acc, row) => ({
-      impressions: acc.impressions + asNumber(row.impressions),
-      adClicks: acc.adClicks + asNumber(row.adClicks),
-      adCostUsd: acc.adCostUsd + asNumber(row.adCostUsd),
-      orderCount: acc.orderCount + asNumber(row.orderCount),
-      orderAmount: acc.orderAmount + asNumber(row.orderAmount),
-      commission: acc.commission + asNumber(row.commission),
-    }), { impressions: 0, adClicks: 0, adCostUsd: 0, orderCount: 0, orderAmount: 0, commission: 0 })
-    totals.profitUsd = totals.commission - totals.adCostUsd
-    totals.roas = totals.adCostUsd > 0 ? totals.commission / totals.adCostUsd : null
-    return totals
-  }, [rowsForDate])
+  // 后端 stats.weekly: { weeks: [{weekFrom, weekTo}...旧到新], rows: [{weekFrom, weekTo, campaignName, normalAdsId,
+  // activeDays, impressions, adClicks, adCostUsd, orderCount, orderAmount, commission, profitUsd, roas}] }
+  // 每 7 天一段, 以今天为终点 / 7-day windows ending today, per-offer rows
+  // 任务当前状态, 按天/按周行没带 taskStatus 时回退用 / current task status, fallback when a row lacks taskStatus
+  const taskStatusById = useMemo(() => {
+    const map = new Map()
+    const statsTasks = Array.isArray(postBackStats?.tasks) ? postBackStats.tasks : []
+    statsTasks.forEach((task) => {
+      if (task.normalAdsId != null && task.status) {
+        map.set(String(task.normalAdsId), task.status)
+      }
+    })
+    return map
+  }, [postBackStats])
+  const weeklyWeeks = useMemo(
+    () => (Array.isArray(postBackStats?.weekly?.weeks) ? postBackStats.weekly.weeks : []),
+    [postBackStats],
+  )
+  const weeklyOfferRows = useMemo(
+    () => (Array.isArray(postBackStats?.weekly?.rows) ? postBackStats.weekly.rows : []),
+    [postBackStats],
+  )
+  const selectedWeek = weeklyWeeks.find((week) => week.weekFrom === statsWeekFrom)
+    || weeklyWeeks[weeklyWeeks.length - 1]
+    || null
+  const rowsForWeek = useMemo(
+    () => (selectedWeek ? weeklyOfferRows.filter((row) => row.weekFrom === selectedWeek.weekFrom) : []),
+    [weeklyOfferRows, selectedWeek],
+  )
+  // 每周合计, 新周在上 / per-week totals, newest first
+  const weeklyTotals = useMemo(() => weeklyWeeks.map((week) => {
+    const rowsOfWeek = weeklyOfferRows.filter((row) => row.weekFrom === week.weekFrom)
+    return {
+      ...week,
+      ...sumOfferRows(rowsOfWeek),
+      offers: rowsOfWeek.filter((row) => asNumber(row.adClicks) > 0 || asNumber(row.adCostUsd) > 0).length,
+    }
+  }).reverse(), [weeklyWeeks, weeklyOfferRows])
   // Click 页签的按天表: 每个 offer 行按天汇总 / per-day totals for the Click tab
   const dailyClickRows = useMemo(() => {
     const byDay = new Map()
@@ -660,6 +767,13 @@ function AffiliatePostBackManagementSection({
               >
                 By day
               </button>
+              <button
+                type="button"
+                className={`pb-btn ${statsView === 'weekly' ? 'pb-btn-primary' : ''}`}
+                onClick={() => setStatsView('weekly')}
+              >
+                By week
+              </button>
             </span>
             <button type="button" className="pb-btn" onClick={() => onReloadPostBackStats?.()}>
               Refresh
@@ -726,12 +840,32 @@ function AffiliatePostBackManagementSection({
                 Covers the last 7 days; all-time totals are the cards above. Owner/platform/status filters below
                 do not apply here.
               </p>
+              <OfferPeriodTable
+                rows={rowsForDate}
+                rowKeyPrefix={selectedDailyDate}
+                statusById={taskStatusById}
+                totalLabel={`Total (${selectedDailyDate})`}
+                emptyText="No daily data yet. The Google Ads script writes snapshots on each run; check that it still reports."
+              />
+            </>
+          ) : null}
+
+          {statsView === 'weekly' ? (
+            <>
+              <div className="pb-block-title">Weekly Trend</div>
+              <p className="pb-hint">
+                Each row is a 7-day window ending today (the newest row is the last 7 days including today), covering
+                the last 8 windows. Same sources as By day: ad metrics from the Google Ads script snapshots (cost in
+                USD at the latest stored rate) and orders by order date. Offers = offers with ad clicks or cost in that
+                window. Click a row to see its per-offer breakdown below. Owner/platform/status filters below do not
+                apply here.
+              </p>
               <div className="pb-table-wrap">
                 <table className="pb-table">
                   <thead>
                     <tr>
-                      <th>Campaign / Offer</th>
-                      <th>Task ID</th>
+                      <th>Week</th>
+                      <th>Offers</th>
                       <th>Impressions</th>
                       <th>Ad Clicks</th>
                       <th>Ad Cost (USD)</th>
@@ -743,43 +877,54 @@ function AffiliatePostBackManagementSection({
                     </tr>
                   </thead>
                   <tbody>
-                    {dailyDays.length === 0 || rowsForDate.length === 0 ? (
+                    {weeklyTotals.length === 0 ? (
                       <tr><td className="pb-empty" colSpan={10}>
-                        No daily data yet. The Google Ads script writes snapshots on each run; check that it still reports.
+                        No weekly data yet. The Google Ads script writes snapshots on each run; check that it still reports.
                       </td></tr>
-                    ) : rowsForDate.map((row) => (
-                      <tr key={`${row.date}-${row.campaignName}-${row.normalAdsId ?? 'x'}`}>
-                        <td>{formatTableValue(row.campaignName)}</td>
-                        <td>{formatTableValue(row.normalAdsId)}</td>
-                        <td>{formatTableValue(row.impressions)}</td>
-                        <td>{formatTableValue(row.adClicks)}</td>
-                        <td>{formatMoney(row.adCostUsd)}</td>
-                        <td>{formatTableValue(row.orderCount)}</td>
-                        <td>{formatMoney(row.orderAmount)}</td>
-                        <td>{formatMoney(row.commission)}</td>
-                        <td className={asNumber(row.profitUsd) < 0 ? 'pb-negative' : ''}>{formatMoney(row.profitUsd)}</td>
-                        <td>{formatRoas(row.roas)}</td>
+                    ) : weeklyTotals.map((week) => (
+                      <tr
+                        key={week.weekFrom}
+                        className={`pb-row-clickable ${week.weekFrom === selectedWeek?.weekFrom ? 'pb-row-selected' : ''}`}
+                        onClick={() => setStatsWeekFrom(week.weekFrom)}
+                      >
+                        <td>{week.weekFrom} ~ {week.weekTo}</td>
+                        <td>{formatTableValue(week.offers)}</td>
+                        <td>{formatTableValue(week.impressions)}</td>
+                        <td>{formatTableValue(week.adClicks)}</td>
+                        <td>{formatMoney(week.adCostUsd)}</td>
+                        <td>{formatTableValue(week.orderCount)}</td>
+                        <td>{formatMoney(week.orderAmount)}</td>
+                        <td>{formatMoney(week.commission)}</td>
+                        <td className={week.profitUsd < 0 ? 'pb-negative' : ''}>{formatMoney(week.profitUsd)}</td>
+                        <td>{formatRoas(week.roas)}</td>
                       </tr>
                     ))}
                   </tbody>
-                  {rowsForDate.length > 0 ? (
-                    <tfoot>
-                      <tr>
-                        <td>Total ({selectedDailyDate})</td>
-                        <td></td>
-                        <td>{formatTableValue(dailyTotals.impressions)}</td>
-                        <td>{formatTableValue(dailyTotals.adClicks)}</td>
-                        <td>{formatMoney(dailyTotals.adCostUsd)}</td>
-                        <td>{formatTableValue(dailyTotals.orderCount)}</td>
-                        <td>{formatMoney(dailyTotals.orderAmount)}</td>
-                        <td>{formatMoney(dailyTotals.commission)}</td>
-                        <td className={dailyTotals.profitUsd < 0 ? 'pb-negative' : ''}>{formatMoney(dailyTotals.profitUsd)}</td>
-                        <td>{formatRoas(dailyTotals.roas)}</td>
-                      </tr>
-                    </tfoot>
-                  ) : null}
                 </table>
               </div>
+
+              <div className="pb-block-title">
+                Weekly Breakdown
+                <label className="pb-field">
+                  Week
+                  <select
+                    value={selectedWeek?.weekFrom || ''}
+                    onChange={(event) => setStatsWeekFrom(event.target.value)}
+                  >
+                    {[...weeklyWeeks].reverse().map((week) => (
+                      <option key={week.weekFrom} value={week.weekFrom}>{week.weekFrom} ~ {week.weekTo}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <OfferPeriodTable
+                rows={rowsForWeek}
+                rowKeyPrefix={selectedWeek?.weekFrom || ''}
+                statusById={taskStatusById}
+                totalLabel={selectedWeek ? `Total (${selectedWeek.weekFrom} ~ ${selectedWeek.weekTo})` : 'Total'}
+                emptyText="No data in this week."
+                showActiveDays
+              />
             </>
           ) : null}
 

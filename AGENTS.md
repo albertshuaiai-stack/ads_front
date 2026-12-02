@@ -41,6 +41,7 @@ React 19 + Vite。构建产物部署到 ads.admirecars.com，与 ads_runner 同�
 - 数据来自 `GET /postback/stats`，字段：tasks[]（每任务 adCost/adCostUsd/commission/profitUsd/roas/refundedOrderCount/conversionRate 等）和汇总。
 - By Normal Task 表列头可点击排序（taskSortKey/taskSortDir），决策列在前（Campaign/Orders/Refunded/Conversion/Ad Cost USD/Profit/ROAS），参考列在后。
 - 利润为负、退单>0 红色显示（`.pb-negative`）。
+- Summary 切换 All time / By day / By week：By day 用 `stats.daily`（最近 7 天，每天每 offer 一行）；By week 用 `stats.weekly`（以今天为终点每 7 天一段，最近 8 段），上方 Weekly Trend 每周合计（点击行选周），下方选中周的 offer 明细。两者共用 `OfferPeriodTable`。
 - Postback Orders 区有 Offer 下拉筛选（选项来自 `GET /postback/offers`，按商家 ID 分组、无 ID 按名称，跟随 owner/平台/状态筛选）；选中后带 `advertiserShopId`/`advertiserShopName` 重查 `/postback` 列表（`filterAffiliatePostBacksByOffer`），并在订单表上方显示该 offer 的统计条。
 
 ## 落地页 / Gmail Link Rules
