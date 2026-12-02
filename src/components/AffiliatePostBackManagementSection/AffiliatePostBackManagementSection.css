@@ -246,6 +246,16 @@
   border-bottom: 0;
 }
 
+.pb-table tbody tr.pb-row-clickable {
+  cursor: pointer;
+}
+
+.pb-table tbody tr.pb-row-selected,
+.pb-table tbody tr.pb-row-selected:hover {
+  background: #e8eeff;
+  font-weight: 600;
+}
+
 .pb-empty {
   text-align: center;
   color: #9aa3b2;
