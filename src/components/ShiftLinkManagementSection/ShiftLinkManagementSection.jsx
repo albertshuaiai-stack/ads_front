@@ -10,6 +10,7 @@ function ShiftLinkManagementSection({
   adsMessage,
   adsUrlColumns,
   adsUrlFilters,
+  filterAdsTypeOptions,
   adsTypeOptions,
   adsNameOptions,
   filterPlatformOptions,
@@ -144,35 +145,12 @@ function ShiftLinkManagementSection({
                     platformName: '',
                   })
                 }
-                disabled={catalogLoading || adsTypeOptions.length === 0}
+                disabled={filterAdsTypeOptions.length === 0}
               >
                 <option value="">All ads types</option>
-                {adsTypeOptions.map((option) => (
+                {filterAdsTypeOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="filter-item">
-              <label htmlFor="adsUrlAdsNameFilter">Ads Name</label>
-              <select
-                id="adsUrlAdsNameFilter"
-                value={adsUrlFilters.adsName}
-                onChange={(event) =>
-                  onAdsUrlFiltersChange({
-                    ...adsUrlFilters,
-                    adsName: event.target.value,
-                    platformName: '',
-                  })
-                }
-                disabled={catalogLoading || !adsUrlFilters.adsType || adsNameOptions.length === 0}
-              >
-                <option value="">All ads names</option>
-                {adsNameOptions.map((adsName) => (
-                  <option key={adsName} value={adsName}>
-                    {adsName}
                   </option>
                 ))}
               </select>
@@ -189,12 +167,7 @@ function ShiftLinkManagementSection({
                     platformName: event.target.value,
                   })
                 }
-                disabled={
-                  catalogLoading ||
-                  !adsUrlFilters.adsType ||
-                  !adsUrlFilters.adsName ||
-                  filterPlatformOptions.length === 0
-                }
+                disabled={filterPlatformOptions.length === 0}
               >
                 <option value="">All platforms</option>
                 {filterPlatformOptions.map((platformName) => (
@@ -203,6 +176,21 @@ function ShiftLinkManagementSection({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="filter-item">
+              <label htmlFor="adsUrlAdsNameFilter">Ads Name</label>
+              <input
+                id="adsUrlAdsNameFilter"
+                value={adsUrlFilters.adsName}
+                onChange={(event) =>
+                  onAdsUrlFiltersChange({
+                    ...adsUrlFilters,
+                    adsName: event.target.value,
+                  })
+                }
+                placeholder="Enter ads name"
+              />
             </div>
 
             <div className="form-actions">
@@ -216,8 +204,8 @@ function ShiftLinkManagementSection({
           </form>
 
           <p className="field-help">
-            Use <code>adsType</code>, <code>adsName</code>, and <code>platformName</code> to
-            narrow Shift Links with cascading filters.
+            Use <code>adsType</code>, <code>platformName</code>, and <code>adsName</code> to
+            narrow Shift Links.
           </p>
 
           {catalogError ? (

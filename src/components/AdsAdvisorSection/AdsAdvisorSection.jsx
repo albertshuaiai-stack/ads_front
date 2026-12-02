@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { buildQueryString, formatTableValue, requestApi } from '../../lib/adsPortal'
+import PaginationControls from '../PaginationControls/PaginationControls'
+import { createInitialPagination } from '../../utils/pagination'
 import '../AffiliatePostBackManagementSection/AffiliatePostBackManagementSection.css'
 import './AdsAdvisorSection.css'
 
@@ -155,6 +157,8 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
   const [planError, setPlanError] = useState('')
   const [busy, setBusy] = useState(false)
   const [copyMessage, setCopyMessage] = useState('')
+  const [reviewPagination, setReviewPagination] = useState(() => createInitialPagination())
+  const [plansPagination, setPlansPagination] = useState(() => createInitialPagination())
 
   const ownerQuery = useMemo(
     () => buildQueryString({ adsOwner: showOwnerFilter ? owner : undefined }),
@@ -195,6 +199,57 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
   }, [loadReview, loadPlans])
 
   const reviewTasks = useMemo(() => (Array.isArray(review?.tasks) ? review.tasks : []), [review])
+  const pagedReviewTasks = useMemo(() => {
+    const start = reviewPagination.page * reviewPagination.size
+    return reviewTasks.slice(start, start + reviewPagination.size)
+  }, [reviewPagination.page, reviewPagination.size, reviewTasks])
+
+  useEffect(() => {
+    setReviewPagination((current) => {
+      const totalElements = reviewTasks.length
+      const totalPages = current.size > 0 ? Math.ceil(totalElements / current.size) : 0
+      const page = totalPages > 0 ? Math.min(current.page, totalPages - 1) : 0
+      if (
+        current.page === page &&
+        current.totalElements === totalElements &&
+        current.totalPages === totalPages
+      ) {
+        return current
+      }
+      return {
+        ...current,
+        page,
+        totalElements,
+        totalPages,
+      }
+    })
+  }, [reviewTasks])
+
+  useEffect(() => {
+    setPlansPagination((current) => {
+      const totalElements = plans.length
+      const totalPages = current.size > 0 ? Math.ceil(totalElements / current.size) : 0
+      const page = totalPages > 0 ? Math.min(current.page, totalPages - 1) : 0
+      if (
+        current.page === page &&
+        current.totalElements === totalElements &&
+        current.totalPages === totalPages
+      ) {
+        return current
+      }
+      return {
+        ...current,
+        page,
+        totalElements,
+        totalPages,
+      }
+    })
+  }, [plans])
+
+  const pagedPlans = useMemo(() => {
+    const start = plansPagination.page * plansPagination.size
+    return plans.slice(start, start + plansPagination.size)
+  }, [plans, plansPagination.page, plansPagination.size])
   const campaignChoices = useMemo(
     () => [...new Set(reviewTasks.map((task) => task.campaignName).filter(Boolean))],
     [reviewTasks],
@@ -207,6 +262,38 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
     } catch {
       setCopyMessage('Copy failed, please select the text manually.')
     }
+  }
+
+  const handleReviewPageChange = (page) => {
+    setReviewPagination((current) => ({
+      ...current,
+      page,
+    }))
+  }
+
+  const handleReviewPageSizeChange = (size) => {
+    setReviewPagination((current) => ({
+      ...current,
+      page: 0,
+      size,
+      totalPages: size > 0 ? Math.ceil(current.totalElements / size) : 0,
+    }))
+  }
+
+  const handlePlansPageChange = (page) => {
+    setPlansPagination((current) => ({
+      ...current,
+      page,
+    }))
+  }
+
+  const handlePlansPageSizeChange = (size) => {
+    setPlansPagination((current) => ({
+      ...current,
+      page: 0,
+      size,
+      totalPages: size > 0 ? Math.ceil(current.totalElements / size) : 0,
+    }))
   }
 
   const toggleRow = (id) => {
@@ -401,7 +488,7 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
               <tbody>
                 {reviewTasks.length === 0 ? (
                   <tr><td className="pb-empty" colSpan={13}>{reviewLoading ? 'Loading...' : 'No normal tasks found.'}</td></tr>
-                ) : reviewTasks.map((task) => {
+                ) : pagedReviewTasks.map((task) => {
                   const m = task.metrics || {}
                   const isOpen = expanded.has(task.normalAdsId)
                   return (
@@ -556,6 +643,14 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
               </tbody>
             </table>
           </div>
+          <div className="pb-pagination">
+            <PaginationControls
+              pagination={reviewPagination}
+              isLoading={reviewLoading}
+              onPageChange={handleReviewPageChange}
+              onPageSizeChange={handleReviewPageSizeChange}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -581,7 +676,7 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
               <tbody>
                 {plans.length === 0 ? (
                   <tr><td className="pb-empty" colSpan={showOwnerFilter ? 9 : 8}>No plans yet. Fill in the form below.</td></tr>
-                ) : plans.map((item) => (
+                ) : pagedPlans.map((item) => (
                   <tr key={item.plan.id}>
                     <td>{item.plan.campaignName}</td>
                     {showOwnerFilter ? <td>{item.plan.adsOwner}</td> : null}
@@ -603,6 +698,14 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="pb-pagination">
+            <PaginationControls
+              pagination={plansPagination}
+              isLoading={busy}
+              onPageChange={handlePlansPageChange}
+              onPageSizeChange={handlePlansPageSizeChange}
+            />
           </div>
 
           <div className="pb-block-title">

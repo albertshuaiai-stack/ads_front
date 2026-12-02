@@ -47,6 +47,9 @@ export function useShiftLinks(token) {
     platformName: '',
     ownerPhoneNumber: '',
   })
+  const [adsUrlCatalog, setAdsUrlCatalog] = useState([])
+  const [adsUrlCatalogLoading, setAdsUrlCatalogLoading] = useState(false)
+  const [adsUrlCatalogError, setAdsUrlCatalogError] = useState('')
   const [adsUrlQueryApplied, setAdsUrlQueryApplied] = useState(false)
   const adsUrlFiltersRef = useRef(adsUrlFilters)
 
@@ -83,6 +86,21 @@ export function useShiftLinks(token) {
     },
     [token],
   )
+
+  const loadAdsUrlCatalog = useCallback(async () => {
+    setAdsUrlCatalogLoading(true)
+    setAdsUrlCatalogError('')
+
+    try {
+      const response = await requestApi('/shift-links/all', { token })
+      setAdsUrlCatalog(extractItems(response))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      setAdsUrlCatalogError(message)
+    } finally {
+      setAdsUrlCatalogLoading(false)
+    }
+  }, [token])
 
   return {
     adsUrls, setAdsUrls,
@@ -121,8 +139,12 @@ export function useShiftLinks(token) {
     bulkDeleteError, setBulkDeleteError,
     bulkDeleteMessage, setBulkDeleteMessage,
     adsUrlFilters, setAdsUrlFilters,
+    adsUrlCatalog, setAdsUrlCatalog,
+    adsUrlCatalogLoading, setAdsUrlCatalogLoading,
+    adsUrlCatalogError, setAdsUrlCatalogError,
     adsUrlQueryApplied, setAdsUrlQueryApplied,
     adsUrlFiltersRef,
     loadAdsUrls,
+    loadAdsUrlCatalog,
   }
 }

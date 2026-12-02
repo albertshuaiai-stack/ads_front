@@ -24,7 +24,7 @@ function normalizeApiBaseUrl(baseUrl) {
 }
 
 const API_BASE_URL = normalizeApiBaseUrl(
-  import.meta.env.VITE_API_BASE_URL || 'https://ads.admirecars.com/api',
+  import.meta.env.VITE_API_BASE_URL || 'https://ads.lingdongtrading.com/api',
 )
 const TOKEN_STORAGE_KEY = 'ads_auth_token'
 const USER_STORAGE_KEY = 'ads_current_user'

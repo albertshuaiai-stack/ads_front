@@ -4,8 +4,7 @@ import './ShiftLinkLogSection.css'
 
 function ShiftLinkLogSection({
   filters,
-  adsTypeOptions,
-  adsNameOptions,
+  filterAdsTypeOptions,
   platformOptions,
   catalogLoading,
   catalogError,
@@ -79,35 +78,12 @@ function ShiftLinkLogSection({
                   platformName: '',
                 })
               }
-              disabled={catalogLoading || adsTypeOptions.length === 0}
+              disabled={filterAdsTypeOptions.length === 0}
             >
               <option value="">All ads types</option>
-              {adsTypeOptions.map((option) => (
+              {filterAdsTypeOptions.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="filter-item">
-            <label htmlFor="shiftLinkLogAdsName">Ads Name</label>
-            <select
-              id="shiftLinkLogAdsName"
-              value={filters.adsName}
-              onChange={(event) =>
-                onFiltersChange({
-                  ...filters,
-                  adsName: event.target.value,
-                  platformName: '',
-                })
-              }
-              disabled={catalogLoading || !filters.adsType || adsNameOptions.length === 0}
-            >
-              <option value="">All ads names</option>
-              {adsNameOptions.map((adsName) => (
-                <option key={adsName} value={adsName}>
-                  {adsName}
                 </option>
               ))}
             </select>
@@ -124,12 +100,7 @@ function ShiftLinkLogSection({
                   platformName: event.target.value,
                 })
               }
-              disabled={
-                catalogLoading ||
-                !filters.adsType ||
-                !filters.adsName ||
-                platformOptions.length === 0
-              }
+              disabled={platformOptions.length === 0}
             >
               <option value="">All platforms</option>
               {platformOptions.map((platformName) => (
@@ -138,6 +109,21 @@ function ShiftLinkLogSection({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="filter-item">
+            <label htmlFor="shiftLinkLogAdsName">Ads Name</label>
+            <input
+              id="shiftLinkLogAdsName"
+              value={filters.adsName}
+              onChange={(event) =>
+                onFiltersChange({
+                  ...filters,
+                  adsName: event.target.value,
+                })
+              }
+              placeholder="Enter ads name"
+            />
           </div>
 
           <div className="form-actions">
@@ -153,7 +139,7 @@ function ShiftLinkLogSection({
 
         <p className="field-help">
           Shows the current logged-in user&apos;s Shift Link Logs by default. Use
-          <code> adsType</code>, <code>adsName</code>, and <code>platformName</code> to narrow the
+          <code> adsType</code>, <code>platformName</code>, and <code>adsName</code> to narrow the
           results.
         </p>
 

@@ -100,7 +100,6 @@ import {
   buildDynamicColumns,
   collectCatalogFieldNames,
   CATALOG_ADS_NAME_FIELDS,
-  CATALOG_PLATFORM_NAME_FIELDS,
 } from './utils/options'
 import {
   toDateInputValue,
@@ -431,9 +430,13 @@ function App() {
     bulkDeleteError, setBulkDeleteError,
     bulkDeleteMessage, setBulkDeleteMessage,
     adsUrlFilters, setAdsUrlFilters,
+    adsUrlCatalog, setAdsUrlCatalog,
+    adsUrlCatalogLoading, setAdsUrlCatalogLoading,
+    adsUrlCatalogError, setAdsUrlCatalogError,
     adsUrlQueryApplied, setAdsUrlQueryApplied,
     adsUrlFiltersRef,
     loadAdsUrls,
+    loadAdsUrlCatalog,
   } = useShiftLinks(token)
 
   const {
@@ -903,6 +906,14 @@ function App() {
     () => AFFILIATE_AUTO_TASK_NETWORK_OPTIONS.map((option) => option.value),
     [],
   )
+  const shiftLinkFilterPlatformOptions = normalAdsFilterPlatformOptions
+  const shiftLinkFilterAdsTypeOptions = useMemo(
+    () => [
+      { value: 'Normal', label: 'Normal' },
+      { value: 'Matrix', label: 'Matrix' },
+    ],
+    [],
+  )
 
   const paymentMethodOptions = PAYMENT_METHOD_OPTIONS
 
@@ -954,13 +965,13 @@ function App() {
   const adsTypeOptions = useMemo(() => buildAdsTypeOptions(currentUserRole), [currentUserRole])
 
   const defaultShiftLinkLogAdsType = useMemo(
-    () => (adsTypeOptions.length === 1 ? adsTypeOptions[0].value : ''),
-    [adsTypeOptions],
+    () => (shiftLinkFilterAdsTypeOptions.length === 1 ? shiftLinkFilterAdsTypeOptions[0].value : ''),
+    [shiftLinkFilterAdsTypeOptions],
   )
 
   const allowedShiftLinkLogAdsTypes = useMemo(
-    () => new Set(adsTypeOptions.map((option) => option.value)),
-    [adsTypeOptions],
+    () => new Set(shiftLinkFilterAdsTypeOptions.map((option) => option.value)),
+    [shiftLinkFilterAdsTypeOptions],
   )
 
   const baseAvailableShiftLinkLogCatalog = useMemo(() => {
@@ -994,37 +1005,38 @@ function App() {
     })
   }, [baseAvailableShiftLinkLogCatalog, shiftLinkLogFilters.ownerPhoneNumber])
 
+  const baseAvailableAdsUrlCatalog = useMemo(() => {
+    return adsUrlCatalog.filter((item) => {
+      const adsType = normalizeShiftLinkAdsType(firstDefinedValue(item, ['adsType', 'ads_type']))
+      return (
+        adsType &&
+        allowedShiftLinkLogAdsTypes.has(adsType) &&
+        (showAdminOwnerFilter || isOwnedByCurrentUser(item, currentUserProfile, currentUser, identifier))
+      )
+    })
+  }, [
+    adsUrlCatalog,
+    allowedShiftLinkLogAdsTypes,
+    currentUserProfile,
+    currentUser,
+    identifier,
+    showAdminOwnerFilter,
+  ])
+
   const availableAdsUrlCatalog = useMemo(() => {
     const selectedOwnerPhoneNumber = toOptionalTrimmedString(adsUrlFilters.ownerPhoneNumber)
     if (!selectedOwnerPhoneNumber) {
-      return baseAvailableShiftLinkLogCatalog
+      return baseAvailableAdsUrlCatalog
     }
 
     const normalizedOwnerPhoneNumber = normalizeHeader(selectedOwnerPhoneNumber)
-    return baseAvailableShiftLinkLogCatalog.filter((item) => {
+    return baseAvailableAdsUrlCatalog.filter((item) => {
       const itemOwner = firstDefinedValue(item, ['adsOwner', 'owner', 'userPhoneNumber'])
       return normalizeHeader(itemOwner) === normalizedOwnerPhoneNumber
     })
-  }, [adsUrlFilters.ownerPhoneNumber, baseAvailableShiftLinkLogCatalog])
+  }, [adsUrlFilters.ownerPhoneNumber, baseAvailableAdsUrlCatalog])
 
-  const shiftLinkLogAdsNameOptions = useMemo(
-    () =>
-      collectCatalogFieldNames(availableShiftLinkLogCatalog, {
-        field: CATALOG_ADS_NAME_FIELDS,
-        adsType: shiftLinkLogFilters.adsType,
-      }),
-    [availableShiftLinkLogCatalog, shiftLinkLogFilters.adsType],
-  )
-
-  const shiftLinkLogPlatformOptions = useMemo(
-    () =>
-      collectCatalogFieldNames(availableShiftLinkLogCatalog, {
-        field: CATALOG_PLATFORM_NAME_FIELDS,
-        adsType: shiftLinkLogFilters.adsType,
-        adsName: shiftLinkLogFilters.adsName,
-      }),
-    [availableShiftLinkLogCatalog, shiftLinkLogFilters.adsType, shiftLinkLogFilters.adsName],
-  )
+  const shiftLinkLogPlatformOptions = shiftLinkFilterPlatformOptions
 
   const adsUrlAdsNameOptions = useMemo(
     () =>
@@ -1035,15 +1047,7 @@ function App() {
     [adsUrlFilters.adsType, availableAdsUrlCatalog],
   )
 
-  const adsUrlPlatformOptions = useMemo(
-    () =>
-      collectCatalogFieldNames(availableAdsUrlCatalog, {
-        field: CATALOG_PLATFORM_NAME_FIELDS,
-        adsType: adsUrlFilters.adsType,
-        adsName: adsUrlFilters.adsName,
-      }),
-    [adsUrlFilters.adsType, adsUrlFilters.adsName, availableAdsUrlCatalog],
-  )
+  const adsUrlPlatformOptions = shiftLinkFilterPlatformOptions
 
   const toolEmailUserOptions = useMemo(() => {
     const usersByName = new Map()
@@ -2403,15 +2407,6 @@ function App() {
   }, [defaultShiftLinkLogAdsType, allowedShiftLinkLogAdsTypes])
 
   useEffect(() => {
-    if (adsUrlFilters.adsName && !adsUrlAdsNameOptions.includes(adsUrlFilters.adsName)) {
-      setAdsUrlFilters((current) => ({
-        ...current,
-        adsName: '',
-        platformName: '',
-      }))
-      return
-    }
-
     if (
       adsUrlFilters.platformName &&
       !adsUrlPlatformOptions.includes(adsUrlFilters.platformName)
@@ -2421,26 +2416,9 @@ function App() {
         platformName: '',
       }))
     }
-  }, [
-    adsUrlFilters.adsName,
-    adsUrlAdsNameOptions,
-    adsUrlFilters.platformName,
-    adsUrlPlatformOptions,
-  ])
+  }, [adsUrlFilters.platformName, adsUrlPlatformOptions])
 
   useEffect(() => {
-    if (
-      shiftLinkLogFilters.adsName &&
-      !shiftLinkLogAdsNameOptions.includes(shiftLinkLogFilters.adsName)
-    ) {
-      setShiftLinkLogFilters((current) => ({
-        ...current,
-        adsName: '',
-        platformName: '',
-      }))
-      return
-    }
-
     if (
       shiftLinkLogFilters.platformName &&
       !shiftLinkLogPlatformOptions.includes(shiftLinkLogFilters.platformName)
@@ -2450,12 +2428,7 @@ function App() {
         platformName: '',
       }))
     }
-  }, [
-    shiftLinkLogFilters.adsName,
-    shiftLinkLogAdsNameOptions,
-    shiftLinkLogFilters.platformName,
-    shiftLinkLogPlatformOptions,
-  ])
+  }, [shiftLinkLogFilters.platformName, shiftLinkLogPlatformOptions])
 
   useEffect(() => {
     if (!isAuthenticated || !currentUser) {
@@ -2585,7 +2558,7 @@ function App() {
     if (activeMenu === 'ads-url-management') {
       void loadAccountEmailOptions()
       void loadAdsUrls(adsUrlQueryApplied ? adsUrlFiltersRef.current : {})
-      void loadShiftLinkLogCatalog()
+      void loadAdsUrlCatalog()
       void loadPlatformOptions()
       return
     }
@@ -2705,6 +2678,7 @@ function App() {
     loadBrandReviews,
     loadUserAgents,
     loadAdsUrls,
+    loadAdsUrlCatalog,
     loadShiftLinkLogCatalog,
     loadShiftLinkLogs,
     loadAdsTaskLogs,
@@ -3495,6 +3469,9 @@ function App() {
     setAdsError('')
     setAdsMessage('')
     setAdsUrlPagination(createInitialPagination())
+    setAdsUrlCatalog([])
+    setAdsUrlCatalogLoading(false)
+    setAdsUrlCatalogError('')
     setShowBulkAdsModal(false)
     setBulkAdsFile(null)
     setBulkAdsSaving(false)
@@ -4196,7 +4173,7 @@ function App() {
       ownerPhoneNumber: '',
     })
     setAdsUrlQueryApplied(false)
-    void loadShiftLinkLogCatalog()
+    void loadAdsUrlCatalog()
     void loadAdsUrls({}, { page: 0, size: adsUrlPaginationRef.current.size })
   }
 
@@ -6070,11 +6047,12 @@ setAdsAccountStatus(item.status || '')
         adsMessage={adsMessage}
         adsUrlColumns={adsUrlColumns}
         adsUrlFilters={adsUrlFilters}
+        filterAdsTypeOptions={shiftLinkFilterAdsTypeOptions}
         adsTypeOptions={adsTypeOptions}
         adsNameOptions={adsUrlAdsNameOptions}
         filterPlatformOptions={adsUrlPlatformOptions}
-        catalogLoading={shiftLinkLogCatalogLoading}
-        catalogError={shiftLinkLogCatalogError}
+        catalogLoading={adsUrlCatalogLoading}
+        catalogError={adsUrlCatalogError}
         platformOptions={platformOptions}
         platformsLoading={platformsLoading}
         platformsError={platformsError}
@@ -6161,8 +6139,7 @@ setAdsAccountStatus(item.status || '')
     activeSection = (
       <ShiftLinkLogSection
         filters={shiftLinkLogFilters}
-        adsTypeOptions={adsTypeOptions}
-        adsNameOptions={shiftLinkLogAdsNameOptions}
+        filterAdsTypeOptions={shiftLinkFilterAdsTypeOptions}
         platformOptions={shiftLinkLogPlatformOptions}
         catalogLoading={shiftLinkLogCatalogLoading}
         catalogError={shiftLinkLogCatalogError}

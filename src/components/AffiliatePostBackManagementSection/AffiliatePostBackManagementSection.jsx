@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import PaginationControls from '../PaginationControls/PaginationControls'
 import { formatTableValue } from '../../lib/adsPortal'
 import { formatDateTimeDisplayValueWithDashedDate } from '../../utils/formatters'
+import { createInitialPagination } from '../../utils/pagination'
 import './AffiliatePostBackManagementSection.css'
 
 const TABS = [
@@ -181,6 +182,7 @@ function AffiliatePostBackManagementSection({
   const [statsView, setStatsView] = useState('all')
   // By day 视图选中的日期 / selected date in the By day view
   const [statsDailyDate, setStatsDailyDate] = useState('')
+  const [clickPagination, setClickPagination] = useState(() => createInitialPagination())
   const fileInputRef = useRef(null)
 
   const summaryClicks = useMemo(
@@ -231,6 +233,63 @@ function AffiliatePostBackManagementSection({
       return (left > right ? 1 : left < right ? -1 : 0) * direction
     })
   }, [filteredClicks, clickFilter, clickSortKey, clickSortDir])
+
+  useEffect(() => {
+    setClickPagination((current) => {
+      const totalElements = visibleClicks.length
+      const size = current.size || 10
+      const totalPages = size > 0 ? Math.ceil(totalElements / size) : 0
+      const page = totalPages > 0 ? Math.min(current.page, totalPages - 1) : 0
+
+      if (
+        current.page === page &&
+        current.totalElements === totalElements &&
+        current.totalPages === totalPages
+      ) {
+        return current
+      }
+
+      return {
+        ...current,
+        page,
+        totalElements,
+        totalPages,
+      }
+    })
+  }, [visibleClicks])
+
+  const pagedVisibleClicks = useMemo(() => {
+    const page = clickPagination.page || 0
+    const size = clickPagination.size || 10
+    const start = page * size
+    return visibleClicks.slice(start, start + size)
+  }, [clickPagination.page, clickPagination.size, visibleClicks])
+
+  const handleClickPageChange = (page) => {
+    setClickPagination((current) => {
+      const maxPage = Math.max(current.totalPages - 1, 0)
+      const nextPage = Math.min(Math.max(page, 0), maxPage)
+      if (nextPage === current.page) {
+        return current
+      }
+      return {
+        ...current,
+        page: nextPage,
+      }
+    })
+  }
+
+  const handleClickPageSizeChange = (size) => {
+    setClickPagination((current) => {
+      const totalPages = size > 0 ? Math.ceil(current.totalElements / size) : 0
+      return {
+        ...current,
+        page: 0,
+        size,
+        totalPages,
+      }
+    })
+  }
 
   const CLICK_FILTER_LABELS = {
     link: 'Filter: link has clicks',
@@ -585,7 +644,7 @@ function AffiliatePostBackManagementSection({
                           ? 'No link has been reached by the rotation yet.'
                           : 'No click IDs recorded yet.'}
                       </td></tr>
-                    ) : visibleClicks.map((item) => (
+                    ) : pagedVisibleClicks.map((item) => (
                       <tr key={item.clickId}>
                         <td>{formatTableValue(item.clickId)}</td>
                         <td>{formatTableValue(item.adsOwner)}</td>
@@ -601,6 +660,14 @@ function AffiliatePostBackManagementSection({
                     ))}
                   </tbody>
                 </table>
+              </div>
+              <div className="pb-pagination">
+                <PaginationControls
+                  pagination={clickPagination}
+                  isLoading={postBackStatsLoading}
+                  onPageChange={handleClickPageChange}
+                  onPageSizeChange={handleClickPageSizeChange}
+                />
               </div>
             </>
           ) : (
