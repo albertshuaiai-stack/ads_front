@@ -294,6 +294,17 @@
   font-weight: 600;
 }
 
+.pb-hint.pb-warn {
+  color: #c0392b;
+}
+
+/* 估算的点击时间, 悬停看区间 / estimated click time, hover for the window */
+.pb-estimated {
+  color: #8a6d00;
+  border-bottom: 1px dotted currentColor;
+  cursor: help;
+}
+
 .pb-status-counts {
   display: block;
   margin-top: 4px;

@@ -60,6 +60,37 @@ function formatStatusCounts(counts) {
     .join(' · ')
 }
 
+const CLICK_TIME_SOURCE_LABELS = {
+  LINK_ACTIVATED: 'estimated from the time the click ID link went live',
+  LINK_CREATED: 'estimated from the click ID link creation time (go-live was not recorded yet; the link went live shortly after)',
+}
+
+// 平台没回传点击时间时显示后端估算值, 前缀 ≈, 悬停看区间 / show the backend estimate prefixed with ≈ when the network sends none
+function renderClickTime(item) {
+  if (item.clickTimeSource === 'NETWORK_ORDER_TIME') {
+    return (
+      <span className="pb-estimated" title="The network click time equals the order time, so it is not a real click time. There is no click ID link to estimate from.">
+        ? {formatDateTimeDisplayValueWithDashedDate(item.clickTime)}
+      </span>
+    )
+  }
+  if (item.clickTimeSource === 'NETWORK' || !item.estimatedClickTime) {
+    return formatDateTimeDisplayValueWithDashedDate(item.clickTime)
+  }
+  const from = formatDateTimeDisplayValueWithDashedDate(item.clickTimeFrom)
+  const to = item.clickTimeTo ? formatDateTimeDisplayValueWithDashedDate(item.clickTimeTo) : 'unknown'
+  const reason = item.networkClickTimeIgnored
+    ? `Network click time (${formatDateTimeDisplayValueWithDashedDate(item.clickTime)}) equals the order time, so it was ignored`
+    : 'Network sent no click time'
+  const title = `${reason}; ${CLICK_TIME_SOURCE_LABELS[item.clickTimeSource] || 'estimated'}. `
+    + `The click happened between ${from} and ${to} (link went live → click report showed it used up).`
+  return (
+    <span className="pb-estimated" title={title}>
+      ≈ {formatDateTimeDisplayValueWithDashedDate(item.estimatedClickTime)}
+    </span>
+  )
+}
+
 // offer 唯一键: 有商家ID用ID, 否则用名称, 与后端分组规则一致 / offer key: shop id, else name (matches backend grouping)
 function offerKey(offer) {
   if (!offer) {
@@ -656,6 +687,13 @@ function AffiliatePostBackManagementSection({
             <span>GMV <b>{clickTotals.gmv.toFixed(2)}</b></span>
             <span>Commission <b>{clickTotals.commission.toFixed(2)}</b></span>
           </div>
+          {postBackClickSummary?.ordersWithClickId != null && !clickOwner && !clickPlatform && !clickBrand ? (
+            <p className={`pb-hint ${clickTotals.orders !== asNumber(postBackClickSummary.ordersWithClickId) ? 'pb-warn' : ''}`}>
+              Order check: {clickTotals.orders} orders in this list vs {postBackClickSummary.ordersWithClickId} orders
+              matched to a click ID in total. {asNumber(postBackClickSummary.ordersWithoutClickId)} more orders have no
+              click ID (PARTIAL / UNMATCHED) and only appear on the Conversions tab.
+            </p>
+          ) : null}
           {clicksView === 'all' ? (
             <>
               <p className="pb-hint">
@@ -677,6 +715,7 @@ function AffiliatePostBackManagementSection({
                       <th>Owner</th>
                       <th>Ad Platform</th>
                       <th>Brand</th>
+                      <th>Offer ID</th>
                       <th>Task ID</th>
                       <th>{clickSortHeader('Created', 'created')}</th>
                       <th>{clickSortHeader('Link clicks', 'linkClicks')}</th>
@@ -687,7 +726,7 @@ function AffiliatePostBackManagementSection({
                   </thead>
                   <tbody>
                     {visibleClicks.length === 0 ? (
-                      <tr><td className="pb-empty" colSpan={10}>
+                      <tr><td className="pb-empty" colSpan={11}>
                         {clickFilter === 'link'
                           ? 'No link has been reached by the rotation yet.'
                           : 'No click IDs recorded yet.'}
@@ -698,6 +737,7 @@ function AffiliatePostBackManagementSection({
                         <td>{formatTableValue(item.adsOwner)}</td>
                         <td>{formatTableValue(item.platformName)}</td>
                         <td>{formatTableValue(item.campainName)}</td>
+                        <td>{formatTableValue(item.offerId)}</td>
                         <td>{formatTableValue(item.normalAdsId)}</td>
                         <td>{formatDateTimeDisplayValueWithDashedDate(item.createDate)}</td>
                         <td>{formatTableValue(item.linkClicks)}</td>
@@ -1190,6 +1230,7 @@ function AffiliatePostBackManagementSection({
                     <th>ID</th>
                     <th>Advertiser Shop Name</th>
                     <th>Shop ID</th>
+                    <th>Offer ID</th>
                     <th>Order No</th>
                     <th>Status</th>
                     <th>Order Time</th>
@@ -1213,6 +1254,7 @@ function AffiliatePostBackManagementSection({
                       <td>{item.id}</td>
                       <td>{formatTableValue(item.advertiserShopName)}</td>
                       <td>{formatTableValue(item.advertiserShopId)}</td>
+                      <td>{formatTableValue(item.offerId)}</td>
                       <td>{formatTableValue(item.orderNo)}</td>
                       <td>{formatTableValue(item.status)}</td>
                       <td>{formatDateTimeDisplayValueWithDashedDate(item.orderTime)}</td>
@@ -1220,7 +1262,7 @@ function AffiliatePostBackManagementSection({
                       <td>{formatTableValue(item.userCommissionAmount)}</td>
                       <td>{formatTableValue(item.subId)}</td>
                       <td>{formatTableValue(item.subId2)}</td>
-                      <td>{formatDateTimeDisplayValueWithDashedDate(item.clickTime)}</td>
+                      <td>{renderClickTime(item)}</td>
                       <td>{formatTableValue(item.clickId)}</td>
                       <td>{formatTableValue(item.normalAdsId)}</td>
                       <td>{formatTableValue(item.matchStatus)}</td>
