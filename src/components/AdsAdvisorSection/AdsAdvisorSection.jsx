@@ -354,7 +354,8 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
           </div>
           {reviewError ? <p className="pb-status error" role="alert">{reviewError}</p> : null}
           <p className="pb-hint">
-            Hard stop: no approved or pending order after more than $15 spend or more than 100 clicks = STOP,
+            Hard stop: no approved or pending order once spend outside the postback lag reaches the stop line
+            (3x net commission per order; without commission info more than $15 or more than 100 clicks) = STOP,
             regardless of days. Commission counts approved orders plus pending orders at the approval rate. Stop line = 3x net commission
             per order with no order (under 5% chance to break even). After the stop line: ROAS below 0.3 = STOP
             (only WATCH before day 7 if the campaign has orders), 0.3-1 = OPTIMIZE (it converts but costs too much:
