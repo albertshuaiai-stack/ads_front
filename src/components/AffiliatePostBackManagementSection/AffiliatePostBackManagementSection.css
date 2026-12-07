@@ -314,6 +314,15 @@
   white-space: nowrap;
 }
 
+.pb-table th.pb-sortable-th {
+  cursor: pointer;
+  user-select: none;
+}
+
+.pb-table th.pb-sortable-th:hover {
+  color: #4e6ef2;
+}
+
 .pb-table th.pb-draggable-th {
   cursor: grab;
   user-select: none;

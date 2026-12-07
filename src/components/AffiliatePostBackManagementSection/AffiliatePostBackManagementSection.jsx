@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import PaginationControls from '../PaginationControls/PaginationControls'
 import { formatTableValue } from '../../lib/adsPortal'
 import { formatDateTimeDisplayValueWithDashedDate } from '../../utils/formatters'
@@ -134,7 +134,7 @@ const TASK_COLUMNS = [
   { id: 'roas', label: 'ROAS', render: (task) => formatRoas(task.roas) },
   { id: 'orderAmount', label: 'GMV', render: (task) => formatTableValue(task.orderAmount) },
   { id: 'normalAdsId', label: 'Task ID', render: (task) => formatTableValue(task.normalAdsId) },
-  { id: 'advertiserId', label: 'Advertiser ID (a=)', render: (task) => formatTableValue(task.advertiserId) },
+  { id: 'offerId', label: 'Offer ID', text: true, render: (task) => formatTableValue(task.offerId ?? task.advertiserId) },
   { id: 'issuedClickIds', label: 'Links Issued', render: (task) => formatTableValue(task.issuedClickIds) },
   { id: 'matchedClickIds', label: 'Matched Click IDs', render: (task) => formatTableValue(task.matchedClickIds) },
 ]
@@ -170,37 +170,127 @@ function sumOfferRows(rows) {
   return totals
 }
 
+// 字符串按自然序(数字串按数值), 空值排最后 / natural order for strings, nulls last
+function compareValues(left, right) {
+  const leftEmpty = left === null || left === undefined || left === ''
+  const rightEmpty = right === null || right === undefined || right === ''
+  if (leftEmpty || rightEmpty) {
+    return leftEmpty === rightEmpty ? 0 : leftEmpty ? 1 : -1
+  }
+  if (typeof left === 'string' || typeof right === 'string') {
+    return String(left).localeCompare(String(right), undefined, { numeric: true })
+  }
+  return left > right ? 1 : left < right ? -1 : 0
+}
+
+function useSortedRows(rows, valueOf) {
+  const [sortKey, setSortKey] = useState('')
+  const [sortDir, setSortDir] = useState('desc')
+  const sortedRows = useMemo(() => {
+    if (!sortKey) {
+      return rows
+    }
+    const direction = sortDir === 'asc' ? 1 : -1
+    return [...rows].sort((a, b) => compareValues(valueOf(a, sortKey), valueOf(b, sortKey)) * direction)
+  }, [rows, sortKey, sortDir, valueOf])
+  // 同一列循环: 降序 → 升序 → 默认顺序 / same column cycles desc → asc → default
+  const toggleSort = (key) => {
+    if (sortKey !== key) {
+      setSortKey(key)
+      setSortDir('desc')
+    } else if (sortDir === 'desc') {
+      setSortDir('asc')
+    } else {
+      setSortKey('')
+    }
+  }
+  const sortHeader = (label, key) => (
+    <th key={key} className="pb-sortable-th" onClick={() => toggleSort(key)}>
+      {label}{sortKey === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : ' ↕'}
+    </th>
+  )
+  return { sortedRows, sortHeader }
+}
+
+// 前端本地分页; rows 变化(筛选/排序/刷新)或改每页条数时回到第 1 页 / back to page 1 when rows or page size change
+function useLocalPagination(rows, defaultSize = 20) {
+  const [page, setPage] = useState(0)
+  const [size, setSize] = useState(defaultSize)
+
+  useEffect(() => {
+    setPage(0)
+  }, [rows, size])
+
+  const totalPages = Math.max(Math.ceil(rows.length / size), 1)
+  const safePage = Math.min(page, totalPages - 1)
+  const pagedRows = useMemo(
+    () => rows.slice(safePage * size, (safePage + 1) * size),
+    [rows, safePage, size],
+  )
+  const paginationControls = (
+    <div className="pb-pagination">
+      <PaginationControls
+        pagination={{ page: safePage, size, totalPages, totalElements: rows.length }}
+        onPageChange={setPage}
+        onPageSizeChange={setSize}
+      />
+    </div>
+  )
+  return { pagedRows, paginationControls }
+}
+
+const OFFER_PERIOD_TEXT_KEYS = new Set(['campaignName', 'offerId', 'taskStatus'])
+
 // 按天/按周共用的 offer 明细表 / per-offer table shared by the By day and By week views
-function OfferPeriodTable({ rows, rowKeyPrefix, totalLabel, emptyText, showActiveDays, statusById }) {
+function OfferPeriodTable({ rows, rowKeyPrefix, totalLabel, emptyText, showActiveDays, statusById, offerById }) {
   const totals = useMemo(() => sumOfferRows(rows), [rows])
-  const columnCount = showActiveDays ? 12 : 11
+  const columnCount = showActiveDays ? 13 : 12
+  const offerIdOf = useCallback(
+    (row) => row.offerId ?? offerById?.get(String(row.normalAdsId)) ?? null,
+    [offerById],
+  )
+  const statusOf = useCallback(
+    (row) => row.taskStatus || statusById?.get(String(row.normalAdsId)) || null,
+    [statusById],
+  )
+  const valueOf = useCallback((row, key) => {
+    if (key === 'offerId') return offerIdOf(row)
+    if (key === 'taskStatus') return statusOf(row)
+    if (OFFER_PERIOD_TEXT_KEYS.has(key)) return row[key] == null ? null : String(row[key])
+    return row[key] == null ? null : asNumber(row[key])
+  }, [offerIdOf, statusOf])
+  const { sortedRows, sortHeader } = useSortedRows(rows, valueOf)
+  const { pagedRows, paginationControls } = useLocalPagination(sortedRows)
   return (
+    <>
     <div className="pb-table-wrap">
       <table className="pb-table">
         <thead>
           <tr>
-            <th>Campaign / Offer</th>
-            <th>Task ID</th>
-            <th>Status</th>
-            {showActiveDays ? <th>Active Days</th> : null}
-            <th>Impressions</th>
-            <th>Ad Clicks</th>
-            <th>Ad Cost (USD)</th>
-            <th>Orders</th>
-            <th>GMV</th>
-            <th>Cashback (USD)</th>
-            <th>Profit (USD)</th>
-            <th>ROAS</th>
+            {sortHeader('Campaign / Offer', 'campaignName')}
+            {sortHeader('Offer ID', 'offerId')}
+            {sortHeader('Task ID', 'normalAdsId')}
+            {sortHeader('Status', 'taskStatus')}
+            {showActiveDays ? sortHeader('Active Days', 'activeDays') : null}
+            {sortHeader('Impressions', 'impressions')}
+            {sortHeader('Ad Clicks', 'adClicks')}
+            {sortHeader('Ad Cost (USD)', 'adCostUsd')}
+            {sortHeader('Orders', 'orderCount')}
+            {sortHeader('GMV', 'orderAmount')}
+            {sortHeader('Cashback (USD)', 'commission')}
+            {sortHeader('Profit (USD)', 'profitUsd')}
+            {sortHeader('ROAS', 'roas')}
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <tr><td className="pb-empty" colSpan={columnCount}>{emptyText}</td></tr>
-          ) : rows.map((row) => (
+          ) : pagedRows.map((row) => (
             <tr key={`${rowKeyPrefix}-${row.campaignName}-${row.normalAdsId ?? 'x'}`}>
               <td>{formatTableValue(row.campaignName)}</td>
+              <td>{formatTableValue(offerIdOf(row))}</td>
               <td>{formatTableValue(row.normalAdsId)}</td>
-              <td>{formatTableValue(row.taskStatus || statusById?.get(String(row.normalAdsId)))}</td>
+              <td>{formatTableValue(statusOf(row))}</td>
               {showActiveDays ? <td>{formatTableValue(row.activeDays)}</td> : null}
               <td>{formatTableValue(row.impressions)}</td>
               <td>{formatTableValue(row.adClicks)}</td>
@@ -219,6 +309,7 @@ function OfferPeriodTable({ rows, rowKeyPrefix, totalLabel, emptyText, showActiv
               <td>{totalLabel}</td>
               <td></td>
               <td></td>
+              <td></td>
               {showActiveDays ? <td></td> : null}
               <td>{formatTableValue(totals.impressions)}</td>
               <td>{formatTableValue(totals.adClicks)}</td>
@@ -233,6 +324,8 @@ function OfferPeriodTable({ rows, rowKeyPrefix, totalLabel, emptyText, showActiv
         ) : null}
       </table>
     </div>
+    {paginationControls}
+    </>
   )
 }
 
@@ -346,6 +439,8 @@ function AffiliatePostBackManagementSection({
     })
   }, [filteredClicks, clickFilter, clickSortKey, clickSortDir])
 
+  const { pagedRows: pagedClicks, paginationControls: clickPaginationControls } = useLocalPagination(visibleClicks)
+
   const CLICK_FILTER_LABELS = {
     link: 'Filter: link has clicks',
     all: 'Filter: all links',
@@ -419,6 +514,7 @@ function AffiliatePostBackManagementSection({
   const isDefaultTaskColumnOrder = taskColumnOrder.join(',') === DEFAULT_TASK_COLUMN_ORDER.join(',')
 
   const taskValue = (task, key) => {
+    if (key === 'offerId') return String(task.offerId ?? task.advertiserId ?? '')
     if (TASK_COLUMNS.some((column) => column.id === key && column.text)) return String(task[key] || '')
     return asNumber(task[key])
   }
@@ -431,10 +527,10 @@ function AffiliatePostBackManagementSection({
     return [...taskRows].sort((a, b) => {
       const left = taskValue(a, taskSortKey)
       const right = taskValue(b, taskSortKey)
-      const result = typeof left === 'string' ? left.localeCompare(right) : (left > right ? 1 : left < right ? -1 : 0)
-      return result * direction
+      return compareValues(left, right) * direction
     })
   }, [taskRows, taskSortKey, taskSortDir])
+  const { pagedRows: pagedTaskRows, paginationControls: taskPaginationControls } = useLocalPagination(sortedTaskRows)
 
   const clickSortHeader = (label, key) => (
     <button type="button" onClick={() => toggleClickSort(key)}>
@@ -528,6 +624,18 @@ function AffiliatePostBackManagementSection({
     })
     return map
   }, [postBackStats])
+  // 后端旧版本的按天/按周行没有 offerId 时回退用 / fallback when a daily/weekly row lacks offerId
+  const offerIdByTask = useMemo(() => {
+    const map = new Map()
+    const statsTasks = Array.isArray(postBackStats?.tasks) ? postBackStats.tasks : []
+    statsTasks.forEach((task) => {
+      const offerId = task.offerId ?? task.advertiserId
+      if (task.normalAdsId != null && offerId) {
+        map.set(String(task.normalAdsId), offerId)
+      }
+    })
+    return map
+  }, [postBackStats])
   const weeklyWeeks = useMemo(
     () => (Array.isArray(postBackStats?.weekly?.weeks) ? postBackStats.weekly.weeks : []),
     [postBackStats],
@@ -552,6 +660,11 @@ function AffiliatePostBackManagementSection({
       offers: rowsOfWeek.filter((row) => asNumber(row.adClicks) > 0 || asNumber(row.adCostUsd) > 0).length,
     }
   }).reverse(), [weeklyWeeks, weeklyOfferRows])
+  const weeklyTotalValue = useCallback(
+    (week, key) => (key === 'weekFrom' ? week.weekFrom : week[key] == null ? null : asNumber(week[key])),
+    [],
+  )
+  const { sortedRows: sortedWeeklyTotals, sortHeader: weeklySortHeader } = useSortedRows(weeklyTotals, weeklyTotalValue)
   // Click 页签的按天表: 每个 offer 行按天汇总 / per-day totals for the Click tab
   const dailyClickRows = useMemo(() => {
     const byDay = new Map()
@@ -731,7 +844,7 @@ function AffiliatePostBackManagementSection({
                           ? 'No link has been reached by the rotation yet.'
                           : 'No click IDs recorded yet.'}
                       </td></tr>
-                    ) : visibleClicks.map((item) => (
+                    ) : pagedClicks.map((item) => (
                       <tr key={item.clickId}>
                         <td>{formatTableValue(item.clickId)}</td>
                         <td>{formatTableValue(item.adsOwner)}</td>
@@ -749,6 +862,7 @@ function AffiliatePostBackManagementSection({
                   </tbody>
                 </table>
               </div>
+              {clickPaginationControls}
             </>
           ) : (
             <>
@@ -884,6 +998,7 @@ function AffiliatePostBackManagementSection({
                 rows={rowsForDate}
                 rowKeyPrefix={selectedDailyDate}
                 statusById={taskStatusById}
+                offerById={offerIdByTask}
                 totalLabel={`Total (${selectedDailyDate})`}
                 emptyText="No daily data yet. The Google Ads script writes snapshots on each run; check that it still reports."
               />
@@ -904,16 +1019,16 @@ function AffiliatePostBackManagementSection({
                 <table className="pb-table">
                   <thead>
                     <tr>
-                      <th>Week</th>
-                      <th>Offers</th>
-                      <th>Impressions</th>
-                      <th>Ad Clicks</th>
-                      <th>Ad Cost (USD)</th>
-                      <th>Orders</th>
-                      <th>GMV</th>
-                      <th>Cashback (USD)</th>
-                      <th>Profit (USD)</th>
-                      <th>ROAS</th>
+                      {weeklySortHeader('Week', 'weekFrom')}
+                      {weeklySortHeader('Offers', 'offers')}
+                      {weeklySortHeader('Impressions', 'impressions')}
+                      {weeklySortHeader('Ad Clicks', 'adClicks')}
+                      {weeklySortHeader('Ad Cost (USD)', 'adCostUsd')}
+                      {weeklySortHeader('Orders', 'orderCount')}
+                      {weeklySortHeader('GMV', 'orderAmount')}
+                      {weeklySortHeader('Cashback (USD)', 'commission')}
+                      {weeklySortHeader('Profit (USD)', 'profitUsd')}
+                      {weeklySortHeader('ROAS', 'roas')}
                     </tr>
                   </thead>
                   <tbody>
@@ -921,7 +1036,7 @@ function AffiliatePostBackManagementSection({
                       <tr><td className="pb-empty" colSpan={10}>
                         No weekly data yet. The Google Ads script writes snapshots on each run; check that it still reports.
                       </td></tr>
-                    ) : weeklyTotals.map((week) => (
+                    ) : sortedWeeklyTotals.map((week) => (
                       <tr
                         key={week.weekFrom}
                         className={`pb-row-clickable ${week.weekFrom === selectedWeek?.weekFrom ? 'pb-row-selected' : ''}`}
@@ -961,6 +1076,7 @@ function AffiliatePostBackManagementSection({
                 rows={rowsForWeek}
                 rowKeyPrefix={selectedWeek?.weekFrom || ''}
                 statusById={taskStatusById}
+                offerById={offerIdByTask}
                 totalLabel={selectedWeek ? `Total (${selectedWeek.weekFrom} ~ ${selectedWeek.weekTo})` : 'Total'}
                 emptyText="No data in this week."
                 showActiveDays
@@ -1072,7 +1188,7 @@ function AffiliatePostBackManagementSection({
               <tbody>
                 {sortedTaskRows.length === 0 ? (
                   <tr><td className="pb-empty" colSpan={taskColumns.length}>No normal tasks found.</td></tr>
-                ) : sortedTaskRows.map((task) => (
+                ) : pagedTaskRows.map((task) => (
                   <tr key={task.normalAdsId}>
                     {taskColumns.map((column) => (
                       <td key={column.id} className={column.className ? column.className(task) : undefined}>
@@ -1084,6 +1200,7 @@ function AffiliatePostBackManagementSection({
               </tbody>
             </table>
           </div>
+          {taskPaginationControls}
             </>
           ) : null}
 

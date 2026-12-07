@@ -44,7 +44,11 @@ React 19 + Vite。构建产物部署到 track.lunalvabeau.com，与 ads_runner �
 - By Normal Task 表列头可点击排序（taskSortKey/taskSortDir），决策列在前（Campaign/Orders/Refunded/Conversion/Ad Cost USD/Profit/ROAS），参考列在后。
 - 利润为负、退单>0 红色显示（`.pb-negative`）。
 - Summary 切换 All time / By day / By week：By day 用 `stats.daily`（最近 7 天，每天每 offer 一行）；By week 用 `stats.weekly`（以今天为终点每 7 天一段，最近 8 段），上方 Weekly Trend 每周合计（点击行选周），下方选中周的 offer 明细。两者共用 `OfferPeriodTable`。
-- Postback Orders 表和 Click 表都有 Offer ID 列（后端 `offerId`，BonusArrive 联盟链接 `ad=`）。Click Time 在平台没回传时显示后端估算值，前缀 `≈`，悬停看区间（`renderClickTime`）。Click 页统计下方的 Order check 对比列表订单数与后端 `ordersWithClickId`，只在未选 Owner/平台/品牌筛选时显示。
+- **统计列表统一方案（所有统计/明细类表格都必须遵守，新增表也一样）**：
+  1. **有翻页**：不一次全量渲染。后端已分页的用后端分页；前端拿全量的（Click 列表、By Normal Task、By day / By week 明细）在筛选+排序之后用 `useLocalPagination` 做本地分页（内部复用 `PaginationControls`）（默认 20 条/页，可选 10/20/50），筛选/排序/每页条数变化时回到第 1 页；顶部统计数字按全部筛选结果算，不只算当前页。
+  2. **有 Offer ID 列**：按 offer/任务分行的表都要显示 Offer ID（后端字段 `offerId`，由 `offerIdOf(affiliateUrl)` 取 `ad=`/`a=`/`advertiserid=`）。后端新增统计行时同步带 `offerId`；前端缺失时按 Task ID 从 `stats.tasks` 回退（`offerIdByTask`）。按平台/按周这类一行含多个 offer 的汇总表不加。
+  - 统计表列头可点击排序（`useSortedRows`：降序 → 升序 → 默认，数字串按数值、空值排最后）。
+- Postback Orders 表、Click 表、By Normal Task 表、By day / By week 明细表都有 Offer ID 列（后端 `offerId`，BonusArrive 联盟链接 `ad=`）。Click Time 在平台没回传时显示后端估算值，前缀 `≈`，悬停看区间（`renderClickTime`）。Click 页统计下方的 Order check 对比列表订单数与后端 `ordersWithClickId`，只在未选 Owner/平台/品牌筛选时显示。
 - Postback Orders 区有 Offer 下拉筛选（选项来自 `GET /postback/offers`，按商家 ID 分组、无 ID 按名称，跟随 owner/平台/状态筛选）；选中后带 `advertiserShopId`/`advertiserShopName` 重查 `/postback` 列表（`filterAffiliatePostBacksByOffer`），并在订单表上方显示该 offer 的统计条。
 
 ## 落地页 / Gmail Link Rules
