@@ -45,7 +45,7 @@ React 19 + Vite。构建产物部署到 track.lunalvabeau.com，与 ads_runner �
 - 利润为负、退单>0 红色显示（`.pb-negative`）。
 - Summary 切换 All time / By day / By week：By day 用 `stats.daily`（最近 7 天，每天每 offer 一行）；By week 用 `stats.weekly`（以今天为终点每 7 天一段，最近 8 段），上方 Weekly Trend 每周合计（点击行选周），下方选中周的 offer 明细。两者共用 `OfferPeriodTable`。
 - **统计列表统一方案（所有统计/明细类表格都必须遵守，新增表也一样）**：
-  1. **有翻页**：不一次全量渲染。后端已分页的用后端分页；前端拿全量的（Click 列表、By Normal Task、By day / By week 明细）在筛选+排序之后用 `useLocalPagination` 做本地分页（内部复用 `PaginationControls`）（默认 20 条/页，可选 10/20/50），筛选/排序/每页条数变化时回到第 1 页；顶部统计数字按全部筛选结果算，不只算当前页。
+  1. **后端分页，按需请求**：前端不拿全量数据。每张表只请求当前显示的那一页，筛选、排序、分页、合计都由后端算好返回（响应同 Spring Page：`content/number/size/totalElements/totalPages`，另带 `totals`）。只有当前页签/视图可见时才请求（`usePostBackQuery` 的 `enabled`）。Post Back 页接口：`/postback/click-summary/page`、`/postback/stats/summary`、`/postback/stats/tasks`、`/postback/stats/daily`、`/postback/stats/day-totals`、`/postback/stats/weekly`，订单列表 `/postback` 支持 `sortBy=advertiserShopName`。默认 20 条/页（可选 10/20/50），筛选/排序/每页条数变化时回到第 1 页；顶部统计数字由后端按全部筛选结果算，不只算当前页。旧的全量接口 `/postback/stats` 只保留给 `pull_test_results.js`，页面不要再用。
   2. **有 Offer ID 列**：按 offer/任务分行的表都要显示 Offer ID（后端字段 `offerId`，由 `offerIdOf(affiliateUrl)` 取 `ad=`/`a=`/`advertiserid=`）。后端新增统计行时同步带 `offerId`；前端缺失时按 Task ID 从 `stats.tasks` 回退（`offerIdByTask`）。按平台/按周这类一行含多个 offer 的汇总表不加。
   - 统计表列头可点击排序（`useSortedRows`：降序 → 升序 → 默认，数字串按数值、空值排最后）。
 - Postback Orders 表、Click 表、By Normal Task 表、By day / By week 明细表都有 Offer ID 列（后端 `offerId`，BonusArrive 联盟链接 `ad=`）。Click Time 在平台没回传时显示后端估算值，前缀 `≈`，悬停看区间（`renderClickTime`）。Click 页统计下方的 Order check 对比列表订单数与后端 `ordersWithClickId`，只在未选 Owner/平台/品牌筛选时显示。
@@ -60,5 +60,6 @@ React 19 + Vite。构建产物部署到 track.lunalvabeau.com，与 ads_runner �
 ## 已定设计
 
 - ShiftLink 链接**没有状态概念**：停投/恢复只由 Normal/Matrix 任务（Ads 级）控制，列表只有 Edit/Delete。早期版本有 Status 列和 Pause/Active 按钮，已按"链接状态无意义、会导致 ads 一直用同一条链"的结论移除。
+- Normal 任务有 Overall Rank / Platform Rank 两列（后端 `overallRank` / `platformRank`），编辑弹窗可改，编辑时留空提交 0 让后端清空；批量同步由 `bonusarrive_offers/10_sync_normal_ranks.bat` 做。两个排名列和 Google Ads Launched 列头可点击排序，走后端 `sortBy`/`sortDir`（`normalAdsSort`，排名先升序、投放标记先降序，第三次点击恢复默认），因为列表是后端分页。Google Ads Launched 默认由后端根据脚本上报判定；编辑弹窗可选 Auto / Yes (forced) / No (forced)（payload `googleAdsLaunchedMode`），强制设置的列表里显示 "(manual)"，之后上报不再改它，选回 Auto 才恢复自动。
 - Normal/Matrix 任务编辑弹窗在 App.jsx（payload 见 `handleSaveNormalAds` 一带），字段名是后端拼写 `campainName`/`affiliteUrl`（历史拼写，别改）。
 - 验证：`npm run build` 必须通过。

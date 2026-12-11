@@ -463,6 +463,10 @@ function App() {
     normalDynamicProxyInfo, setNormalDynamicProxyInfo,
     normalIntervalTime, setNormalIntervalTime,
     normalStatus, setNormalStatus,
+    normalOverallRank, setNormalOverallRank,
+    normalPlatformRank, setNormalPlatformRank,
+    normalLaunchedMode, setNormalLaunchedMode,
+    normalAdsSort, setNormalAdsSort,
     savingNormalAds, setSavingNormalAds,
     showNormalAdsModal, setShowNormalAdsModal,
     normalAdsFilters, setNormalAdsFilters,
@@ -706,11 +710,10 @@ function App() {
     affiliatePostBackFiltersRef,
     loadAffiliatePostBacks,
     postBackOffers,
-    postBackStats, postBackClicks, postBackClickSummary,
-    postBackStatsLoading, postBackStatsError,
+    fetchPostBackData, postBackDataVersion,
+    affiliatePostBackShopSort, setAffiliatePostBackShopSort,
     postBackImporting, postBackImportMessage, postBackImportError,
-    loadPostBackStats, loadClickSummary, importPostBackCsv, deletePostBack,
-    reattributePostBacks,
+    importPostBackCsv, deletePostBack, reattributePostBacks,
   } = useAffiliatePostBacks(token, loggedInAdsOwner, showAdminOwnerFilter)
 
   const {
@@ -1360,6 +1363,24 @@ function App() {
   function handleNormalAdsPageChange(page) {
     void loadNormalAds(normalAdsQueryApplied ? normalAdsFiltersRef.current : {}, {
       page,
+      size: normalAdsPaginationRef.current.size,
+    })
+  }
+
+  // 排名先升序 (第 1 名在前), 投放标记先降序 (已投放在前); 同一列再点换方向, 第三次恢复默认
+  // Ranks start ascending (rank 1 first), the launched flag descending; a second click flips, a third restores the default
+  function handleNormalAdsSortChange(sortBy) {
+    const firstDir = sortBy === 'googleAdsLaunched' ? 'desc' : 'asc'
+    const current = normalAdsSort
+    let next = { sortBy, sortDir: firstDir }
+    if (current.sortBy === sortBy) {
+      next = current.sortDir === firstDir
+        ? { sortBy, sortDir: firstDir === 'asc' ? 'desc' : 'asc' }
+        : { sortBy: '', sortDir: '' }
+    }
+    setNormalAdsSort(next)
+    void loadNormalAds(normalAdsQueryApplied ? normalAdsFiltersRef.current : {}, {
+      page: 0,
       size: normalAdsPaginationRef.current.size,
     })
   }
@@ -2091,6 +2112,9 @@ function App() {
     setNormalDynamicProxyInfo('')
     setNormalIntervalTime('5')
     setNormalStatus('RUNNING')
+    setNormalOverallRank('')
+    setNormalPlatformRank('')
+    setNormalLaunchedMode('AUTO')
   }
 
   function openCreateNormalAds() {
@@ -3968,7 +3992,23 @@ function App() {
     setNormalDynamicProxyInfo(item.dynamicProxyInfo || '')
     setNormalIntervalTime(item.intervalTime != null ? String(item.intervalTime) : '5')
     setNormalStatus(normalizeAdsStatusValue(item.status) || 'RUNNING')
+    setNormalOverallRank(item.overallRank != null ? String(item.overallRank) : '')
+    setNormalPlatformRank(item.platformRank != null ? String(item.platformRank) : '')
+    setNormalLaunchedMode(item.googleAdsLaunchedManual ? (item.googleAdsLaunched ? 'YES' : 'NO') : 'AUTO')
     setShowNormalAdsModal(true)
+  }
+
+  // 空值: 新建时不传, 编辑时传 0 让后端清空 / empty: omitted on create, 0 on edit so the backend clears it
+  function parseNormalRank(value, label, editing) {
+    const text = toOptionalTrimmedString(value)
+    if (!text) {
+      return editing ? 0 : undefined
+    }
+    const rank = Number(text)
+    if (!Number.isInteger(rank) || rank < 1) {
+      throw new Error(`${label} must be a whole number of 1 or more.`)
+    }
+    return rank
   }
 
   async function handleSaveNormalAds(event) {
@@ -4022,6 +4062,9 @@ function App() {
         dynamicProxyInfo: toOptionalTrimmedString(normalDynamicProxyInfo),
         intervalTime,
         status: normalStatus || undefined,
+        overallRank: parseNormalRank(normalOverallRank, 'Overall Rank', Boolean(editingNormalAdsId)),
+        platformRank: parseNormalRank(normalPlatformRank, 'Platform Rank', Boolean(editingNormalAdsId)),
+        googleAdsLaunchedMode: normalLaunchedMode || 'AUTO',
         adsOwner: getLoggedInAdsOwner(identifier, currentUser) || undefined,
       }
 
@@ -4418,6 +4461,15 @@ function App() {
     })
     setAffiliatePostBackQueryApplied(false)
     void loadAffiliatePostBacks({}, { page: 0, size: affiliatePostBackPaginationRef.current.size })
+  }
+
+  // 订单表按商家名排序 (后端), 回到第 1 页 / server-side shop name sort of the order list, back to page 1
+  function changeAffiliatePostBackShopSort(value) {
+    setAffiliatePostBackShopSort(value)
+    void loadAffiliatePostBacks(
+      affiliatePostBackQueryApplied ? affiliatePostBackFiltersRef.current : {},
+      { page: 0, size: affiliatePostBackPaginationRef.current.size },
+    )
   }
 
   // 选中 offer 后立即查该 offer 下全部订单, offer 为 null 表示清除 / filter orders to one offer, null clears it
@@ -6326,6 +6378,14 @@ setAdsAccountStatus(item.status || '')
         onNormalIntervalTimeChange={setNormalIntervalTime}
         normalStatus={normalStatus}
         onNormalStatusChange={setNormalStatus}
+        normalOverallRank={normalOverallRank}
+        onNormalOverallRankChange={setNormalOverallRank}
+        normalPlatformRank={normalPlatformRank}
+        onNormalPlatformRankChange={setNormalPlatformRank}
+        normalLaunchedMode={normalLaunchedMode}
+        onNormalLaunchedModeChange={setNormalLaunchedMode}
+        normalAdsSort={normalAdsSort}
+        onNormalAdsSortChange={handleNormalAdsSortChange}
         onSaveNormalAds={handleSaveNormalAds}
         savingNormalAds={savingNormalAds}
         onCloseNormalAdsModal={() => setShowNormalAdsModal(false)}
@@ -6659,16 +6719,13 @@ setAdsAccountStatus(item.status || '')
         pagination={affiliatePostBackPagination}
         onPageChange={handleAffiliatePostBackPageChange}
         onPageSizeChange={handleAffiliatePostBackPageSizeChange}
-        postBackStats={postBackStats}
-        postBackClicks={postBackClicks}
-        postBackClickSummary={postBackClickSummary}
-        postBackStatsLoading={postBackStatsLoading}
-        postBackStatsError={postBackStatsError}
+        fetchPostBackData={fetchPostBackData}
+        postBackDataVersion={postBackDataVersion}
+        shopSort={affiliatePostBackShopSort}
+        onShopSortChange={changeAffiliatePostBackShopSort}
         postBackImporting={postBackImporting}
         postBackImportMessage={postBackImportMessage}
         postBackImportError={postBackImportError}
-        onReloadPostBackStats={loadPostBackStats}
-        onReloadClickSummary={loadClickSummary}
         onImportPostBackCsv={importPostBackCsv}
         onDeletePostBack={deletePostBack}
         onReattributePostBacks={reattributePostBacks}

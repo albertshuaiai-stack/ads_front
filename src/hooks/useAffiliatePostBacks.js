@@ -23,11 +23,14 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
   const affiliatePostBackFiltersRef = useRef(affiliatePostBackFilters)
   const [postBackOffers, setPostBackOffers] = useState([])
 
-  const [postBackStats, setPostBackStats] = useState(null)
-  const [postBackClicks, setPostBackClicks] = useState([])
-  const [postBackClickSummary, setPostBackClickSummary] = useState(null)
-  const [postBackStatsLoading, setPostBackStatsLoading] = useState(false)
-  const [postBackStatsError, setPostBackStatsError] = useState('')
+  // 导入/删除/重新归因后加一, Post Back 页各表据此重新请求当前页 / bumped after import, delete or re-attribution
+  const [postBackDataVersion, setPostBackDataVersion] = useState(0)
+  // 订单表按商家名排序: '' / 'asc' / 'desc', 后端排序 / server-side shop name sort of the order list
+  const [affiliatePostBackShopSort, setAffiliatePostBackShopSortState] = useState('')
+  const affiliatePostBackShopSortRef = useRef('')
+  const postBackDataVersionRef = useRef(0)
+  const offersQueryRef = useRef(null)
+  const offersVersionRef = useRef(-1)
   const [postBackImporting, setPostBackImporting] = useState(false)
   const [postBackImportMessage, setPostBackImportMessage] = useState('')
   const [postBackImportError, setPostBackImportError] = useState('')
@@ -53,7 +56,15 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
           ? toOptionalTrimmedString(filters.ownerPhoneNumber)
           : toOptionalTrimmedString(defaultAdsOwner)
 
-        // offer 汇总不带 offer/订单号条件, 下拉框始终列出全部 offer / the offer summary ignores offer and order no filters
+        // offer 汇总不带 offer/订单号条件, 下拉框始终列出全部 offer; 只在 owner/平台/状态变化时重新请求, 翻页不请求
+        // the offer summary ignores offer and order no filters and is only refetched when owner/platform/status change
+        const offersQuery = buildQueryString({
+          adsOwner: resolvedAdsOwner,
+          affiliateSite: filters.affiliateSite,
+          status: filters.status,
+        })
+        const needOffers = offersQueryRef.current !== offersQuery || offersVersionRef.current !== postBackDataVersionRef.current
+        const shopSort = affiliatePostBackShopSortRef.current
         const [response, offers] = await Promise.all([
           requestApi(
             `/postback${buildQueryString({
@@ -63,23 +74,24 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
               status: filters.status,
               advertiserShopId: filters.advertiserShopId,
               advertiserShopName: filters.advertiserShopName,
+              sortBy: shopSort ? 'advertiserShopName' : undefined,
+              sortDir: shopSort || undefined,
               page: pageConfig.page,
               size: pageConfig.size,
             })}`,
             { token },
           ),
-          requestApi(
-            `/postback/offers${buildQueryString({
-              adsOwner: resolvedAdsOwner,
-              affiliateSite: filters.affiliateSite,
-              status: filters.status,
-            })}`,
-            { token },
-          ).catch(() => []),
+          needOffers
+            ? requestApi(`/postback/offers${offersQuery}`, { token }).catch(() => null)
+            : Promise.resolve(null),
         ])
         setAffiliatePostBacks(extractItems(response))
         setAffiliatePostBackPagination(buildPaginationState(response, pageConfig))
-        setPostBackOffers(Array.isArray(offers) ? offers : [])
+        if (needOffers && Array.isArray(offers)) {
+          offersQueryRef.current = offersQuery
+          offersVersionRef.current = postBackDataVersionRef.current
+          setPostBackOffers(offers)
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error'
         setAffiliatePostBacksError(message)
@@ -101,43 +113,30 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
     return isAdminView ? null : toOptionalTrimmedString(defaultAdsOwner)
   }, [defaultAdsOwner, isAdminView, affiliatePostBackFilters.ownerPhoneNumber])
 
-  const loadPostBackStats = useCallback(async () => {
-    if (!token) {
-      return
-    }
-    setPostBackStatsLoading(true)
-    setPostBackStatsError('')
-    try {
-      const query = buildQueryString({ adsOwner: statsOwner() })
-      const [stats, clicks] = await Promise.all([
-        requestApi(`/postback/stats${query}`, { token }),
-        requestApi(`/postback/clicks${query}`, { token }),
-      ])
-      setPostBackStats(stats && typeof stats === 'object' ? stats : null)
-      setPostBackClicks(Array.isArray(clicks) ? clicks : extractItems(clicks))
-    } catch (error) {
-      setPostBackStatsError(error instanceof Error ? error.message : 'Unknown error')
-    } finally {
-      setPostBackStatsLoading(false)
-    }
-  }, [token, statsOwner])
+  // Post Back 页各表按需请求: 只请求当前显示的那一页, 统计/排序/分页都在后端算好
+  // On-demand fetcher for the Post Back tables: only the visible page is requested, computed server-side
+  // params.adsOwner 为空时用当前 owner 范围 / an empty params.adsOwner falls back to the current owner scope
+  const fetchPostBackData = useCallback(
+    (path, params = {}) => {
+      const { adsOwner, ...rest } = params
+      return requestApi(
+        `/postback/${path}${buildQueryString({ adsOwner: toOptionalTrimmedString(adsOwner) || statsOwner(), ...rest })}`,
+        { token },
+      )
+    },
+    [token, statsOwner],
+  )
 
-  const loadClickSummary = useCallback(async () => {
-    if (!token) {
-      return
-    }
-    try {
-      const query = buildQueryString({ adsOwner: statsOwner(), size: 500 })
-      const response = await requestApi(`/postback/click-summary${query}`, { token })
-      setPostBackClickSummary(response && typeof response === 'object' ? response : null)
-    } catch (error) {
-      setPostBackClickSummary(null)
-    }
-  }, [token, statsOwner])
+  const setAffiliatePostBackShopSort = useCallback((value) => {
+    affiliatePostBackShopSortRef.current = value
+    setAffiliatePostBackShopSortState(value)
+  }, [])
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadAffiliatePostBacks(), loadPostBackStats(), loadClickSummary()])
-  }, [loadAffiliatePostBacks, loadPostBackStats, loadClickSummary])
+    postBackDataVersionRef.current += 1
+    setPostBackDataVersion(postBackDataVersionRef.current)
+    await loadAffiliatePostBacks()
+  }, [loadAffiliatePostBacks])
 
   const importPostBackCsv = useCallback(
     async (file, platform) => {
@@ -195,13 +194,6 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
     }
   }, [token, statsOwner, refreshAll])
 
-  useEffect(() => {
-    if (token) {
-      loadPostBackStats()
-      loadClickSummary()
-    }
-  }, [token, loadPostBackStats, loadClickSummary])
-
   return {
     affiliatePostBacks, setAffiliatePostBacks,
     affiliatePostBacksLoading, setAffiliatePostBacksLoading,
@@ -214,10 +206,9 @@ export function useAffiliatePostBacks(token, defaultAdsOwner, isAdminView) {
     affiliatePostBackFiltersRef,
     loadAffiliatePostBacks,
     postBackOffers,
-    postBackStats, postBackClicks, postBackClickSummary,
-    postBackStatsLoading, postBackStatsError,
+    fetchPostBackData, postBackDataVersion,
+    affiliatePostBackShopSort, setAffiliatePostBackShopSort,
     postBackImporting, postBackImportMessage, postBackImportError,
-    loadPostBackStats, loadClickSummary, importPostBackCsv, deletePostBack,
-    reattributePostBacks,
+    importPostBackCsv, deletePostBack, reattributePostBacks, refreshAll,
   }
 }

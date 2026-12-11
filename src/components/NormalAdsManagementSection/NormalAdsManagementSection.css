@@ -1,3 +1,27 @@
 .normal-ads-management {
   display: block;
 }
+
+.normal-ads-management th.normal-sortable-th {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.normal-ads-management th.normal-sortable-th:hover {
+  color: #4e6ef2;
+}
+
+.normal-ads-management .normal-launched {
+  color: #8a8f98;
+}
+
+.normal-ads-management .normal-launched-manual {
+  color: #b26a00;
+  font-weight: 400;
+}
+
+.normal-ads-management .normal-launched.is-launched {
+  color: #1f8a4c;
+  font-weight: 600;
+}

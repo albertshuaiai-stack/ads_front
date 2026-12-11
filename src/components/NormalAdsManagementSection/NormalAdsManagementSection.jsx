@@ -8,6 +8,9 @@ const NORMAL_TABLE_COLUMN_ORDER = [
   'platformName',
   'campainCountry',
   'campainName',
+  'overallRank',
+  'platformRank',
+  'googleAdsLaunched',
   'dynamicProxyInfo',
   'landingPageUrl',
   'intervalTime',
@@ -25,6 +28,9 @@ const NORMAL_TABLE_COLUMN_LABELS = {
   platformName: 'Platform',
   campainCountry: 'Campaign Country',
   campainName: 'Campaign Name',
+  overallRank: 'Overall Rank',
+  platformRank: 'Platform Rank',
+  googleAdsLaunched: 'Google Ads Launched',
   dynamicProxyInfo: 'Dynamic Proxy Info',
   landingPageUrl: 'Landing Page Url',
   intervalTime: 'Interval Time(Mins)',
@@ -37,6 +43,8 @@ const NORMAL_TABLE_COLUMN_LABELS = {
   availableCount: 'Available Links',
   status: 'Status',
 }
+
+const NORMAL_SORTABLE_COLUMNS = new Set(['overallRank', 'platformRank', 'googleAdsLaunched'])
 
 function NormalAdsManagementSection({
   normalAds,
@@ -79,6 +87,14 @@ function NormalAdsManagementSection({
   onNormalIntervalTimeChange,
   normalStatus,
   onNormalStatusChange,
+  normalOverallRank,
+  onNormalOverallRankChange,
+  normalPlatformRank,
+  onNormalPlatformRankChange,
+  normalLaunchedMode,
+  onNormalLaunchedModeChange,
+  normalAdsSort,
+  onNormalAdsSortChange,
   onSaveNormalAds,
   savingNormalAds,
   onCloseNormalAdsModal,
@@ -211,9 +227,24 @@ function NormalAdsManagementSection({
               <table>
                 <thead>
                   <tr>
-                    {visibleNormalAdsColumns.map((column) => (
-                      <th key={column}>{NORMAL_TABLE_COLUMN_LABELS[column] || toFieldLabel(column)}</th>
-                    ))}
+                    {visibleNormalAdsColumns.map((column) => {
+                      const label = NORMAL_TABLE_COLUMN_LABELS[column] || toFieldLabel(column)
+                      if (!NORMAL_SORTABLE_COLUMNS.has(column)) {
+                        return <th key={column}>{label}</th>
+                      }
+                      const active = normalAdsSort?.sortBy === column
+                      return (
+                        <th
+                          key={column}
+                          className="normal-sortable-th"
+                          onClick={() => onNormalAdsSortChange(column)}
+                          title="Click to sort (empty values always last)"
+                        >
+                          {label}
+                          {active ? (normalAdsSort.sortDir === 'asc' ? ' ▲' : ' ▼') : ' ↕'}
+                        </th>
+                      )
+                    })}
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -232,6 +263,18 @@ function NormalAdsManagementSection({
                               ? formatTableValue(toCountryCode(item?.[column]))
                               : column === 'platformName'
                                ? formatTableValue(item?.platformName || item?.platform)
+                              : column === 'googleAdsLaunched'
+                                ? (
+                                    <span
+                                      className={`normal-launched ${item?.googleAdsLaunched ? 'is-launched' : ''}`}
+                                      title={item?.googleAdsLaunchedManual
+                                        ? 'Forced by hand; Google Ads reports no longer change it. Edit the task and pick Auto to undo.'
+                                        : 'Set automatically from the Google Ads script reports'}
+                                    >
+                                      {item?.googleAdsLaunched ? 'Yes' : 'No'}
+                                      {item?.googleAdsLaunchedManual ? <small className="normal-launched-manual"> (manual)</small> : null}
+                                    </span>
+                                  )
                               : formatTableValue(item?.[column])}
                         </td>
                       ))}
@@ -367,6 +410,42 @@ function NormalAdsManagementSection({
               required
             />
             <p className="field-help">Tips: Min:5,Max:120</p>
+
+            <label htmlFor="normalOverallRank">Overall Rank</label>
+            <input
+              id="normalOverallRank"
+              type="number"
+              value={normalOverallRank}
+              onChange={(event) => onNormalOverallRankChange(event.target.value)}
+              min="1"
+              step="1"
+            />
+            <p className="field-help">Tips: Final Rank across all platforms (final_top300.csv); leave empty to clear</p>
+
+            <label htmlFor="normalPlatformRank">Platform Rank</label>
+            <input
+              id="normalPlatformRank"
+              type="number"
+              value={normalPlatformRank}
+              onChange={(event) => onNormalPlatformRankChange(event.target.value)}
+              min="1"
+              step="1"
+            />
+            <p className="field-help">Tips: Rank in this platform&apos;s own top300 sheet; leave empty to clear</p>
+
+            <label htmlFor="normalLaunchedMode">Google Ads Launched</label>
+            <select
+              id="normalLaunchedMode"
+              value={normalLaunchedMode}
+              onChange={(event) => onNormalLaunchedModeChange(event.target.value)}
+            >
+              <option value="AUTO">Auto (from Google Ads reports)</option>
+              <option value="YES">Yes (forced)</option>
+              <option value="NO">No (forced)</option>
+            </select>
+            <p className="field-help">
+              Tips: Yes / No forces the flag and later Google Ads reports will not change it; Auto re-checks the reports
+            </p>
 
             <label htmlFor="normalStatus">Status</label>
             <select

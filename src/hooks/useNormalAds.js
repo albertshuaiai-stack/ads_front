@@ -19,6 +19,10 @@ export function useNormalAds(token) {
   const [normalDynamicProxyInfo, setNormalDynamicProxyInfo] = useState('')
   const [normalIntervalTime, setNormalIntervalTime] = useState('5')
   const [normalStatus, setNormalStatus] = useState('RUNNING')
+  const [normalOverallRank, setNormalOverallRank] = useState('')
+  const [normalPlatformRank, setNormalPlatformRank] = useState('')
+  // AUTO = 按 Google Ads 上报判断, YES / NO = 强制设置 / AUTO follows the reports, YES / NO force the flag
+  const [normalLaunchedMode, setNormalLaunchedMode] = useState('AUTO')
   const [savingNormalAds, setSavingNormalAds] = useState(false)
   const [showNormalAdsModal, setShowNormalAdsModal] = useState(false)
   const [normalAdsFilters, setNormalAdsFilters] = useState({
@@ -29,6 +33,13 @@ export function useNormalAds(token) {
   })
   const [normalAdsQueryApplied, setNormalAdsQueryApplied] = useState(false)
   const normalAdsFiltersRef = useRef(normalAdsFilters)
+  // 后端排序: sortBy 为 overallRank / platformRank / googleAdsLaunched, 空值总在最后 / server-side sort, empty values last
+  const [normalAdsSort, setNormalAdsSortState] = useState({ sortBy: '', sortDir: '' })
+  const normalAdsSortRef = useRef(normalAdsSort)
+  const setNormalAdsSort = useCallback((next) => {
+    normalAdsSortRef.current = next
+    setNormalAdsSortState(next)
+  }, [])
 
   useEffect(() => {
     normalAdsFiltersRef.current = normalAdsFilters
@@ -48,6 +59,7 @@ export function useNormalAds(token) {
         const path = `/normal-ads${buildQueryString({
           ...restFilters,
           ...buildOwnerQueryParams(ownerPhoneNumber),
+          ...normalAdsSortRef.current,
           page: pageConfig.page,
           size: pageConfig.size,
         })}`
@@ -80,11 +92,15 @@ export function useNormalAds(token) {
     normalDynamicProxyInfo, setNormalDynamicProxyInfo,
     normalIntervalTime, setNormalIntervalTime,
     normalStatus, setNormalStatus,
+    normalOverallRank, setNormalOverallRank,
+    normalPlatformRank, setNormalPlatformRank,
+    normalLaunchedMode, setNormalLaunchedMode,
     savingNormalAds, setSavingNormalAds,
     showNormalAdsModal, setShowNormalAdsModal,
     normalAdsFilters, setNormalAdsFilters,
     normalAdsQueryApplied, setNormalAdsQueryApplied,
     normalAdsFiltersRef,
+    normalAdsSort, setNormalAdsSort,
     loadNormalAds,
   }
 }
