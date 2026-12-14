@@ -35,7 +35,9 @@ React 19 + Vite。构建产物部署到 track.lunalvabeau.com，与 ads_runner �
 - 每次运行先 POST `/api/track/report`（body `{data:[{id,name,status,clicks,cost,currency}]}`，`api_key` 在 URL query）上报**累计**点击数和花费（`metrics.costMicros` 换算，账户币种 `AdsApp.currentAccount().getCurrencyCode()`）。查询 `campaign.status != REMOVED`，`id`/`status` 供后端按 campaign 记花费台账，PAUSED 行后端只记花费不换链。
 - `AdsApp.search` 返回**嵌套对象**：`row.campaign.name`、`row.metrics.clicks`，不是 `row['campaign.name']`（踩过坑，全部数据变 null）。
 - 再逐 campaign GET `/api/normal/ads|/api/matrix/ads?campaign_name=...&api_key=...` 拿模板（纯文本，`{lpurl}` 占位），`mutateAll` + partialFailure 写 tracking template，瞬时错误自动重试。
+- 上报完 daily 后 `runActions()`：带本账户全部系列名 POST `/api/script/actions/claim` 领后台批准的操作（暂停系列 / 加否定词），POST `/api/script/actions/result` 回写。"否定词已存在"包括系列上挂的共享否定词列表；冲突检查只看启用中的关键词。脚本顶部 `APPLY_ACTIONS = false` 时只预览（回写 `preview: true`）；加否定词前检查是否会挡住本系列关键词（词组 = 连续出现，精确 = 完全相同），会挡住就回 FAILED 不加。模板是 JS 字符串，改完要用 `new Function(script)` 验一下语法。
 - 服务器地址走 env：`VITE_ADS_SCRIPT_NORMAL_BASE_URL` / `VITE_ADS_SCRIPT_MATRIX_BASE_URL`（见 `.env.production`，默认 `https://track.lunalvabeau.com`）。
+- Ads Advisor 页的 Script Actions / Approval & Cash Flow / Keyword Conversions 三个标签页是独立组件（`AdsAdvisorSection/` 下的 `ScriptActionsPanel` / `ApprovalPanel` / `KeywordConversionPanel`），共用页头的 Owner 筛选。
 - **后端协议变化（如新增 cost 字段）后，用户必须重新复制脚本贴到 Google Ads，旧脚本不会自动更新**。
 
 ## 投入产出页（Conversions）要点

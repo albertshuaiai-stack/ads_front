@@ -11,17 +11,24 @@ const ADS_SCRIPT_MATRIX_BASE_URL =
 // 高频替换场景: setTrackingTemplate 不返回服务端结果, 失败只写进更改日志, 文本日志会一直显示成功。
 // 改为 mutateAll + partialFailure, 逐条读取 isSuccessful/getErrorMessages, 并对瞬时错误自动重试。
 // High-frequency sync: mutateAll exposes per-campaign server errors and retries transient failures.
-function buildGoogleAdsScript(apiBaseUrl, modeLabel, reportUrl, dailyUrl) {
+function buildGoogleAdsScript(apiBaseUrl, modeLabel, reportUrl, dailyUrl, actionsUrl, actionsResultUrl) {
   return `// Google Ads auto tracking template script (high frequency safe)
 // Server: ${apiBaseUrl}
 // Mode: ${modeLabel}
 // Note: unchanged templates are skipped, so frequent runs do not spam mutations.
 // Clicks: real campaign clicks are reported first, and the server rotates links by clicks.
 // Daily: per-day stats, campaign settings and search terms are reported for the daily review.
+// Actions: approved actions from Ads Advisor (pause campaign / add negative keyword).
+//          APPLY_ACTIONS = false only previews them (results show in Ads Advisor > Script Actions).
 
 var API_BASE_URL = '${apiBaseUrl}';
 var API_REPORT_URL = '${reportUrl}';
 var API_DAILY_URL = '${dailyUrl}';
+var API_ACTIONS_URL = '${actionsUrl}';
+var API_ACTIONS_RESULT_URL = '${actionsResultUrl}';
+// 先保持 false 看预览结果, 确认无误后改成 true 才会真正暂停/加否定词
+// Keep false to preview; switch to true only after the previews look right
+var APPLY_ACTIONS = false;
 var DAILY_LOOKBACK_DAYS = 7;
 var FIRST_SPEND_LOOKBACK_DAYS = 180;
 var MAX_SEARCH_TERMS = 1000;
@@ -252,9 +259,159 @@ function ratio(value) {
   return isNaN(number) ? null : number;
 }
 
+// 执行后台批准的操作; 本账户里没有的系列不回写, 留给 MCC 下的其他账户
+// Run approved actions; campaigns not in this account are left for other accounts under the MCC
+// 带上本账户的系列名去领: 后端只下发并锁定这些系列的操作 (15 分钟), 分账户安装或 MCC 都不会互相抢
+// Claim with this account's campaign names: the server hands out and locks (15 min) only those campaigns' actions
+function claimActions(names) {
+  try {
+    var response = UrlFetchApp.fetch(API_ACTIONS_URL, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({campaigns: names}),
+      muteHttpExceptions: true,
+      followRedirects: true
+    });
+    if (response.getResponseCode() != 200) {
+      console.error('actions claim http ' + response.getResponseCode());
+      return [];
+    }
+    return JSON.parse(response.getContentText()).actions || [];
+  } catch (e) {
+    console.error('actions claim failed: ' + e);
+    return [];
+  }
+}
+
+function runActions() {
+  var campaigns = {};
+  var names = [];
+  var iterator = AdsApp.campaigns().withCondition('Status != REMOVED').get();
+  while (iterator.hasNext()) {
+    var c = iterator.next();
+    campaigns[c.getName().toLowerCase()] = c;
+    names.push(c.getName());
+  }
+  if (names.length === 0) {
+    return;
+  }
+  var actions = claimActions(names);
+  if (actions.length === 0) {
+    return;
+  }
+
+  var results = [];
+  var negativeCache = {};
+  var keywordCache = {};
+  actions.forEach(function (action) {
+    var campaign = campaigns[String(action.campaignName || '').toLowerCase()];
+    if (!campaign) {
+      return;
+    }
+    try {
+      if (action.actionType === 'PAUSE_CAMPAIGN') {
+        results.push(pauseAction(action, campaign));
+      } else if (action.actionType === 'ADD_NEGATIVE') {
+        results.push(negativeAction(action, campaign, negativeCache, keywordCache));
+      } else {
+        results.push({id: action.id, status: 'FAILED', message: 'unknown action type ' + action.actionType});
+      }
+    } catch (e) {
+      results.push({id: action.id, status: 'FAILED', message: String(e)});
+    }
+  });
+  if (results.length === 0) {
+    return;
+  }
+  try {
+    var post = UrlFetchApp.fetch(API_ACTIONS_RESULT_URL, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({preview: !APPLY_ACTIONS, results: results}),
+      muteHttpExceptions: true,
+      followRedirects: true
+    });
+    console.log('actions ' + (APPLY_ACTIONS ? 'applied' : 'previewed') + '=' + results.length +
+        ' http=' + post.getResponseCode());
+  } catch (e) {
+    console.error('actions result post failed: ' + e);
+  }
+}
+
+function pauseAction(action, campaign) {
+  if (campaign.isPaused()) {
+    return {id: action.id, status: 'SKIPPED', message: 'already paused'};
+  }
+  if (!APPLY_ACTIONS) {
+    return {id: action.id, status: 'PREVIEW', message: 'would pause campaign'};
+  }
+  campaign.pause();
+  console.log('paused: ' + campaign.getName());
+  return {id: action.id, status: 'APPLIED', message: 'campaign paused'};
+}
+
+// 否定词按 Google 规则判断会不会挡住本系列的关键词: 词组 = 连续出现, 精确 = 完全相同
+// Refuse a negative that would block one of the campaign's own keywords: phrase = contiguous words, exact = same text
+function negativeAction(action, campaign, negativeCache, keywordCache) {
+  var text = String(action.keywordText || '').toLowerCase().trim();
+  var exact = action.matchType === 'EXACT';
+  var id = campaign.getId();
+  // 系列自己的否定词 + 挂在系列上的共享否定词列表都算"已存在" / campaign negatives plus attached shared lists count as existing
+  if (!negativeCache[id]) {
+    negativeCache[id] = {};
+    var negatives = campaign.negativeKeywords().get();
+    while (negatives.hasNext()) {
+      var n = negatives.next();
+      negativeCache[id][n.getMatchType() + '|' + bareKeyword(n.getText())] = true;
+    }
+    var lists = campaign.negativeKeywordLists().get();
+    while (lists.hasNext()) {
+      var shared = lists.next().negativeKeywords().get();
+      while (shared.hasNext()) {
+        var s = shared.next();
+        negativeCache[id][s.getMatchType() + '|' + bareKeyword(s.getText())] = true;
+      }
+    }
+  }
+  // 只有启用中的关键词会被挡: 已暂停的不拦否定词 / only enabled keywords can be blocked; paused ones do not stop a negative
+  if (!keywordCache[id]) {
+    keywordCache[id] = [];
+    var keywords = campaign.keywords().withCondition('Status = ENABLED').get();
+    while (keywords.hasNext()) {
+      keywordCache[id].push(bareKeyword(keywords.next().getText()));
+    }
+  }
+  var key = (exact ? 'EXACT' : 'PHRASE') + '|' + text;
+  if (negativeCache[id][key]) {
+    return {id: action.id, status: 'SKIPPED', message: 'negative already exists'};
+  }
+  var blocked = keywordCache[id].filter(function (kw) {
+    return exact ? kw === text : (' ' + kw + ' ').indexOf(' ' + text + ' ') !== -1;
+  });
+  if (blocked.length > 0) {
+    return {id: action.id, status: 'FAILED', message: 'would block keyword: ' + blocked.slice(0, 3).join(', ')};
+  }
+  var formatted = exact ? '[' + text + ']' : '"' + text + '"';
+  if (!APPLY_ACTIONS) {
+    return {id: action.id, status: 'PREVIEW', message: 'would add negative ' + formatted};
+  }
+  campaign.createNegativeKeyword(formatted);
+  negativeCache[id][key] = true;
+  return {id: action.id, status: 'APPLIED', message: 'added negative ' + formatted};
+}
+
+function bareKeyword(text) {
+  var value = String(text || '').toLowerCase().trim();
+  if (value.charAt(0) === '[' || value.charAt(0) === '"') {
+    value = value.substring(1, value.length - 1);
+  }
+  return value.split('+').join('').trim();
+}
+
 function processAccount() {
   reportClicks();
   reportDaily();
+  runActions();
   var customerId = AdsApp.currentAccount().getCustomerId().replace(/-/g, '');
   var stats = {applied: 0, unchanged: 0, failed: 0};
   var ops = [];
@@ -467,14 +624,18 @@ const NORMAL_GOOGLE_ADS_SCRIPT = buildGoogleAdsScript(
   `${ADS_SCRIPT_NORMAL_BASE_URL}/api/normal/ads?api_key={API_KEY}&campaign_name=`,
   'normal / tracking template',
   `${ADS_SCRIPT_NORMAL_BASE_URL}/api/track/report?api_key={API_KEY}`,
-  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/track/daily?api_key={API_KEY}`
+  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/track/daily?api_key={API_KEY}`,
+  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/script/actions/claim?api_key={API_KEY}`,
+  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/script/actions/result?api_key={API_KEY}`
 )
 
 const MATRIX_GOOGLE_ADS_SCRIPT = buildGoogleAdsScript(
   `${ADS_SCRIPT_MATRIX_BASE_URL}/api/matrix/ads?api_key={API_KEY}&campaign_name=`,
   'matrix',
   `${ADS_SCRIPT_MATRIX_BASE_URL}/api/track/report?api_key={API_KEY}`,
-  `${ADS_SCRIPT_MATRIX_BASE_URL}/api/track/daily?api_key={API_KEY}`
+  `${ADS_SCRIPT_MATRIX_BASE_URL}/api/track/daily?api_key={API_KEY}`,
+  `${ADS_SCRIPT_MATRIX_BASE_URL}/api/script/actions/claim?api_key={API_KEY}`,
+  `${ADS_SCRIPT_MATRIX_BASE_URL}/api/script/actions/result?api_key={API_KEY}`
 )
 
 function injectApiKey(scriptTemplate, currentUserApiKey) {

@@ -174,3 +174,21 @@
   font-size: 13px;
   margin-top: 12px;
 }
+
+/* 操作队列的状态筛选卡片 / status filter cards in the script action queue */
+button.pb-card.adv-card {
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+button.pb-card.adv-card.is-active {
+  border-color: #4f6bed;
+  box-shadow: 0 0 0 2px rgba(79, 107, 237, 0.15);
+}
+
+.adv-reason {
+  max-width: 360px;
+  white-space: normal;
+  word-break: break-word;
+}
