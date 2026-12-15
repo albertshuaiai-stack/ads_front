@@ -3,14 +3,12 @@ import { buildQueryString, formatTableValue, requestApi } from '../../lib/adsPor
 import '../AffiliatePostBackManagementSection/AffiliatePostBackManagementSection.css'
 import './AdsAdvisorSection.css'
 import ApprovalPanel from './ApprovalPanel'
-import KeywordConversionPanel from './KeywordConversionPanel'
 import ScriptActionsPanel from './ScriptActionsPanel'
 
 const TABS = [
   { id: 'review', label: 'Daily Review' },
   { id: 'actions', label: 'Script Actions' },
   { id: 'approval', label: 'Approval & Cash Flow' },
-  { id: 'keywords', label: 'Keyword Conversions' },
   { id: 'plan', label: 'Pre-launch Plan' },
 ]
 
@@ -348,10 +346,6 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
       {activeTab === 'approval' ? (
         <ApprovalPanel token={token} owner={owner} showOwnerFilter={showOwnerFilter} />
       ) : null}
-      {activeTab === 'keywords' ? (
-        <KeywordConversionPanel token={token} owner={owner} showOwnerFilter={showOwnerFilter} />
-      ) : null}
-
       {activeTab === 'review' ? (
         <div className="pb-section">
           <div className="pb-toolbar">
