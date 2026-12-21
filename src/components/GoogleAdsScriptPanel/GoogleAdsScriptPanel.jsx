@@ -618,6 +618,355 @@ function byteLength(str) {
 }`
 }
 
+// 手动广告组同步: 按 track 上的 ads-sync 配置创建/更新广告组、关键词、否定词、RSA、站内链接
+// Manual ad sync: create/update ad groups, keywords, negatives, RSA and sitelinks from track ads-sync configs
+function buildAdSyncScript(fetchUrl, resultUrl) {
+  return `// BonusArrive Ad Sync (MANUAL — run only when you intend to sync ad groups)
+// Server fetch: ${fetchUrl}
+// Server result: ${resultUrl}
+// 1) Generate configs locally (bat 2) -> 13_push_ads_sync.bat
+// 2) Paste this script into Google Ads (MCC or client account)
+// 3) Keep APPLY_CHANGES = false, click Preview/Run, read logs
+// 4) Set APPLY_CHANGES = true and Run again to write
+// Safe defaults: only ADD missing keywords / negatives / sitelinks / RSA; never pause or remove existing keywords.
+
+var API_FETCH_URL = '${fetchUrl}';
+var API_RESULT_URL = '${resultUrl}';
+var APPLY_CHANGES = false;
+var MAX_CAMPAIGNS_PER_RUN = 25;
+
+function main() {
+  if (isMccAccount()) {
+    var accountIterator = MccApp.accounts().withCondition('CanManageClients = FALSE').get();
+    while (accountIterator.hasNext()) {
+      MccApp.select(accountIterator.next());
+      processAccount();
+    }
+  } else {
+    processAccount();
+  }
+}
+
+function isMccAccount() {
+  try {
+    return MccApp.accounts().get().hasNext();
+  } catch (e) {
+    return false;
+  }
+}
+
+function processAccount() {
+  var account = AdsApp.currentAccount();
+  console.log('Ad Sync account=' + account.getName() + ' customerId=' + account.getCustomerId());
+  var campaigns = {};
+  var names = [];
+  var it = AdsApp.campaigns().withCondition('Status != REMOVED').get();
+  while (it.hasNext()) {
+    var c = it.next();
+    campaigns[c.getName().toLowerCase()] = c;
+    names.push(c.getName());
+  }
+  if (names.length === 0) {
+    console.log('no campaigns in this account');
+    return;
+  }
+  var configs = fetchConfigs(names);
+  if (!configs.length) {
+    console.log('no sync configs matched this account\\'s campaigns');
+    return;
+  }
+  configs = configs.slice(0, MAX_CAMPAIGNS_PER_RUN);
+  var results = [];
+  for (var i = 0; i < configs.length; i++) {
+    var cfg = configs[i];
+    var campaign = campaigns[String(cfg.campaignName || '').toLowerCase()];
+    var payload = cfg.payload || {};
+    if (!campaign) {
+      results.push({campaignName: cfg.campaignName, status: 'SKIPPED', message: 'campaign not in account'});
+      continue;
+    }
+    try {
+      results.push(syncCampaign(campaign, payload));
+    } catch (e) {
+      results.push({campaignName: cfg.campaignName || campaign.getName(), status: 'FAILED', message: String(e)});
+    }
+  }
+  postResults(results);
+}
+
+function fetchConfigs(campaignNames) {
+  try {
+    var response = UrlFetchApp.fetch(API_FETCH_URL, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({campaigns: campaignNames}),
+      muteHttpExceptions: true,
+      followRedirects: true
+    });
+    console.log('ads-sync fetch http=' + response.getResponseCode());
+    if (response.getResponseCode() !== 200) {
+      console.error('ads-sync fetch body=' + response.getContentText());
+      return [];
+    }
+    var data = JSON.parse(response.getContentText() || '{}');
+    return data.campaigns || [];
+  } catch (e) {
+    console.error('ads-sync fetch failed: ' + e);
+    return [];
+  }
+}
+
+function postResults(results) {
+  try {
+    var response = UrlFetchApp.fetch(API_RESULT_URL, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({preview: !APPLY_CHANGES, results: results}),
+      muteHttpExceptions: true,
+      followRedirects: true
+    });
+    console.log('ads-sync result http=' + response.getResponseCode() +
+        ' preview=' + (!APPLY_CHANGES) + ' count=' + results.length);
+  } catch (e) {
+    console.error('ads-sync result post failed: ' + e);
+  }
+}
+
+function syncCampaign(campaign, payload) {
+  var summary = {
+    adGroupsCreated: 0,
+    keywordsAdded: 0,
+    negativesAdded: 0,
+    rsaCreated: 0,
+    sitelinksAdded: 0,
+    skipped: 0,
+    errors: []
+  };
+  var finalUrl = String(payload.finalUrl || '').trim();
+  var adGroups = payload.adGroups || [];
+  for (var i = 0; i < adGroups.length; i++) {
+    syncAdGroup(campaign, adGroups[i], finalUrl, summary);
+  }
+  syncNegatives(campaign, (payload.negatives && payload.negatives.sharedAndOffer) || [], summary);
+  var status = summary.errors.length ? 'PARTIAL' : 'APPLIED';
+  var message = 'groups+=' + summary.adGroupsCreated +
+      ' kw+=' + summary.keywordsAdded +
+      ' neg+=' + summary.negativesAdded +
+      ' rsa+=' + summary.rsaCreated +
+      ' site+=' + summary.sitelinksAdded +
+      ' skip=' + summary.skipped +
+      (summary.errors.length ? ' errors=' + summary.errors.slice(0, 3).join('; ') : '');
+  if (!APPLY_CHANGES) {
+    status = 'SKIPPED';
+    message = 'preview: ' + message;
+  }
+  console.log(campaign.getName() + ' -> ' + message);
+  return {campaignName: campaign.getName(), status: status, message: message};
+}
+
+function findAdGroup(campaign, name) {
+  var it = campaign.adGroups().withCondition('Name = "' + escapeGaql(name) + '"').get();
+  return it.hasNext() ? it.next() : null;
+}
+
+function syncAdGroup(campaign, groupCfg, finalUrl, summary) {
+  var name = String(groupCfg.name || '').trim();
+  if (!name) {
+    summary.errors.push('ad group missing name');
+    return;
+  }
+  var adGroup = findAdGroup(campaign, name);
+  if (!adGroup) {
+    if (!APPLY_CHANGES) {
+      summary.adGroupsCreated++;
+      // Preview only: still count keywords/RSA/sitelinks that would be added
+      previewMissingAdGroup(groupCfg, finalUrl, summary);
+      return;
+    }
+    var op = campaign.newAdGroupBuilder().withName(name).withStatus('ENABLED').build();
+    if (!op.isSuccessful()) {
+      summary.errors.push('create ad group ' + name + ': ' + (op.getErrors() || []).join(','));
+      return;
+    }
+    adGroup = op.getResult();
+    summary.adGroupsCreated++;
+  }
+  syncKeywords(adGroup, groupCfg.keywords || [], summary);
+  syncRsa(adGroup, groupCfg.rsa || {}, finalUrl, summary);
+  syncSitelinks(adGroup, groupCfg.sitelinks || [], summary);
+}
+
+function previewMissingAdGroup(groupCfg, finalUrl, summary) {
+  var keywords = groupCfg.keywords || [];
+  for (var i = 0; i < keywords.length; i++) {
+    if (String((keywords[i] || {}).text || '').trim()) summary.keywordsAdded++;
+  }
+  var rsa = groupCfg.rsa || {};
+  if ((rsa.headlines || []).length >= 3 && (rsa.descriptions || []).length >= 2 && finalUrl) {
+    summary.rsaCreated++;
+  }
+  var sitelinks = groupCfg.sitelinks || [];
+  for (var j = 0; j < sitelinks.length; j++) {
+    var item = sitelinks[j] || {};
+    if (String(item.text || '').trim() && String(item.finalUrl || '').trim()) summary.sitelinksAdded++;
+  }
+}
+
+function syncKeywords(adGroup, keywords, summary) {
+  var existing = {};
+  var kit = adGroup.keywords().withCondition('Status != REMOVED').get();
+  while (kit.hasNext()) {
+    var kw = kit.next();
+    existing[bareKeyword(kw.getText()) + '|' + String(kw.getMatchType() || '').toUpperCase()] = true;
+  }
+  for (var i = 0; i < keywords.length; i++) {
+    var item = keywords[i] || {};
+    var text = String(item.text || '').toLowerCase().trim();
+    var match = String(item.match || item.matchType || 'PHRASE').toUpperCase();
+    if (!text) continue;
+    var key = text + '|' + (match === 'EXACT' ? 'EXACT' : 'PHRASE');
+    if (existing[key]) {
+      summary.skipped++;
+      continue;
+    }
+    var paste = match === 'EXACT' ? '[' + text + ']' : '"' + text + '"';
+    if (!APPLY_CHANGES) {
+      summary.keywordsAdded++;
+      continue;
+    }
+    var op = adGroup.newKeywordBuilder().withText(paste).build();
+    if (op.isSuccessful()) {
+      existing[key] = true;
+      summary.keywordsAdded++;
+    } else {
+      summary.errors.push('kw ' + paste + ': ' + (op.getErrors() || []).join(','));
+    }
+  }
+}
+
+function syncNegatives(campaign, negatives, summary) {
+  var existing = {};
+  var nit = campaign.negativeKeywords().get();
+  while (nit.hasNext()) {
+    var n = nit.next();
+    existing[String(n.getMatchType() || '').toUpperCase() + '|' + bareKeyword(n.getText())] = true;
+  }
+  var lists = campaign.negativeKeywordLists().get();
+  while (lists.hasNext()) {
+    var shared = lists.next().negativeKeywords().get();
+    while (shared.hasNext()) {
+      var s = shared.next();
+      existing[String(s.getMatchType() || '').toUpperCase() + '|' + bareKeyword(s.getText())] = true;
+    }
+  }
+  for (var i = 0; i < negatives.length; i++) {
+    var raw = String(negatives[i] || '').trim();
+    if (!raw || raw.charAt(0) === '#') continue;
+    var exact = raw.charAt(0) === '[';
+    var text = bareKeyword(raw);
+    if (!text) continue;
+    var key = (exact ? 'EXACT' : 'PHRASE') + '|' + text;
+    if (existing[key]) {
+      summary.skipped++;
+      continue;
+    }
+    var formatted = exact ? '[' + text + ']' : '"' + text + '"';
+    if (!APPLY_CHANGES) {
+      summary.negativesAdded++;
+      continue;
+    }
+    campaign.createNegativeKeyword(formatted);
+    existing[key] = true;
+    summary.negativesAdded++;
+  }
+}
+
+function syncRsa(adGroup, rsa, finalUrl, summary) {
+  var headlines = rsa.headlines || [];
+  var descriptions = rsa.descriptions || [];
+  var paths = rsa.paths || [];
+  if (headlines.length < 3 || descriptions.length < 2 || !finalUrl) {
+    summary.skipped++;
+    return;
+  }
+  var ads = adGroup.ads().withCondition('Type = RESPONSIVE_SEARCH_AD').withCondition('Status != REMOVED').get();
+  if (ads.hasNext()) {
+    summary.skipped++;
+    return;
+  }
+  if (!APPLY_CHANGES) {
+    summary.rsaCreated++;
+    return;
+  }
+  var builder = adGroup.newAd().responsiveSearchAdBuilder()
+      .withHeadlines(headlines.slice(0, 15))
+      .withDescriptions(descriptions.slice(0, 4))
+      .withFinalUrl(finalUrl);
+  if (paths[0]) builder = builder.withPath1(String(paths[0]).slice(0, 15));
+  if (paths[1]) builder = builder.withPath2(String(paths[1]).slice(0, 15));
+  var op = builder.build();
+  if (op.isSuccessful()) {
+    summary.rsaCreated++;
+  } else {
+    summary.errors.push('rsa: ' + (op.getErrors() || []).join(','));
+  }
+}
+
+function syncSitelinks(adGroup, sitelinks, summary) {
+  var existing = {};
+  var sit = adGroup.extensions().sitelinks().get();
+  while (sit.hasNext()) {
+    var s = sit.next();
+    existing[String(s.getLinkText() || '').toLowerCase()] = true;
+  }
+  for (var i = 0; i < sitelinks.length; i++) {
+    var item = sitelinks[i] || {};
+    var text = String(item.text || '').trim();
+    var url = String(item.finalUrl || '').trim();
+    if (!text || !url) continue;
+    if (existing[text.toLowerCase()]) {
+      summary.skipped++;
+      continue;
+    }
+    if (!APPLY_CHANGES) {
+      summary.sitelinksAdded++;
+      continue;
+    }
+    var builder = AdsApp.extensions().newSitelinkBuilder()
+        .withLinkText(text.slice(0, 25))
+        .withFinalUrl(url);
+    if (item.desc1) builder = builder.withDescription1(String(item.desc1).slice(0, 35));
+    if (item.desc2) builder = builder.withDescription2(String(item.desc2).slice(0, 35));
+    var op = builder.build();
+    if (!op.isSuccessful()) {
+      summary.errors.push('sitelink ' + text + ': ' + (op.getErrors() || []).join(','));
+      continue;
+    }
+    adGroup.addSitelink(op.getResult());
+    existing[text.toLowerCase()] = true;
+    summary.sitelinksAdded++;
+  }
+}
+
+function bareKeyword(text) {
+  var value = String(text || '').toLowerCase().trim();
+  if (value.charAt(0) === '[' || value.charAt(0) === '"') {
+    value = value.substring(1, value.length - 1);
+  }
+  return value.split('+').join('').trim();
+}
+
+function escapeGaql(value) {
+  return String(value || '').split('\\\\').join('\\\\\\\\').split('"').join('\\\\"');
+}
+`
+}
+
+const AD_SYNC_GOOGLE_ADS_SCRIPT = buildAdSyncScript(
+  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/script/ads-sync/fetch?api_key={API_KEY}`,
+  `${ADS_SCRIPT_NORMAL_BASE_URL}/api/script/ads-sync/result?api_key={API_KEY}`
+)
+
 // 旧方案: 服务器返回联盟链接, 作为 campaign 级跟踪模板
 // Legacy mode: server returns the affiliate link used as the campaign tracking template
 const NORMAL_GOOGLE_ADS_SCRIPT = buildGoogleAdsScript(
@@ -700,6 +1049,13 @@ function GoogleAdsScriptPanel({
           id: 'matrix',
           title: 'Matrix Ads Template',
           content: injectApiKey(MATRIX_GOOGLE_ADS_SCRIPT, currentUserApiKey),
+        }
+      : null,
+    showNormalTemplate
+      ? {
+          id: 'adsync',
+          title: 'Ad Sync (Manual)',
+          content: injectApiKey(AD_SYNC_GOOGLE_ADS_SCRIPT, currentUserApiKey),
         }
       : null,
   ].filter(Boolean)
