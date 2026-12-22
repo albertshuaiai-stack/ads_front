@@ -628,7 +628,7 @@ function buildAdSyncScript(fetchUrl, resultUrl) {
 // 2) Paste this script into Google Ads (MCC or client account)
 // 3) Keep APPLY_CHANGES = false, click Preview/Run, read logs
 // 4) Set APPLY_CHANGES = true and Run again to write
-// Safe defaults: only ADD missing keywords / negatives / sitelinks / RSA; never pause or remove existing keywords.
+// Safe defaults: ADD missing keywords / negatives / sitelinks / RSA; remove only default "广告组 1" / "Ad group 1" after real groups exist; never pause or remove existing keywords.
 
 var API_FETCH_URL = '${fetchUrl}';
 var API_RESULT_URL = '${resultUrl}';
@@ -735,6 +735,7 @@ function postResults(results) {
 function syncCampaign(campaign, payload) {
   var summary = {
     adGroupsCreated: 0,
+    adGroupsRemoved: 0,
     keywordsAdded: 0,
     negativesAdded: 0,
     rsaCreated: 0,
@@ -744,12 +745,16 @@ function syncCampaign(campaign, payload) {
   };
   var finalUrl = String(payload.finalUrl || '').trim();
   var adGroups = payload.adGroups || [];
+  // 先建好 Brand Exact/Product/Coupon，再删建系列时自带的「广告组 1」
+  // Create real groups first, then remove the campaign-default "Ad group 1"
   for (var i = 0; i < adGroups.length; i++) {
     syncAdGroup(campaign, adGroups[i], finalUrl, summary);
   }
+  removeDefaultAdGroups(campaign, adGroups, summary);
   syncNegatives(campaign, (payload.negatives && payload.negatives.sharedAndOffer) || [], summary);
   var status = summary.errors.length ? 'PARTIAL' : 'APPLIED';
   var message = 'groups+=' + summary.adGroupsCreated +
+      ' groups-=' + summary.adGroupsRemoved +
       ' kw+=' + summary.keywordsAdded +
       ' neg+=' + summary.negativesAdded +
       ' rsa+=' + summary.rsaCreated +
@@ -762,6 +767,38 @@ function syncCampaign(campaign, payload) {
   }
   console.log(campaign.getName() + ' -> ' + message);
   return {campaignName: campaign.getName(), status: status, message: message};
+}
+
+// 建系列时 Google 强制带的默认组名（中/英界面）
+// Default ad group names Google forces when creating a campaign (CN/EN UI)
+function isDefaultAdGroupName(name) {
+  var n = String(name || '').trim().toLowerCase();
+  return n === '广告组 1' || n === 'ad group 1';
+}
+
+function removeDefaultAdGroups(campaign, wantedGroups, summary) {
+  var keep = {};
+  for (var i = 0; i < (wantedGroups || []).length; i++) {
+    var wanted = String((wantedGroups[i] || {}).name || '').trim().toLowerCase();
+    if (wanted) keep[wanted] = true;
+  }
+  var it = campaign.adGroups().withCondition('Status != REMOVED').get();
+  while (it.hasNext()) {
+    var ag = it.next();
+    var name = ag.getName();
+    if (!isDefaultAdGroupName(name)) continue;
+    if (keep[String(name).trim().toLowerCase()]) continue;
+    if (!APPLY_CHANGES) {
+      summary.adGroupsRemoved++;
+      continue;
+    }
+    try {
+      ag.remove();
+      summary.adGroupsRemoved++;
+    } catch (e) {
+      summary.errors.push('remove ' + name + ': ' + e);
+    }
+  }
 }
 
 function findAdGroup(campaign, name) {
