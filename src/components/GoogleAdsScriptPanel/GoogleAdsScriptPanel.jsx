@@ -621,30 +621,57 @@ function byteLength(str) {
 // 手动广告组同步: 按 track 上的 ads-sync 配置创建/更新广告组、关键词、否定词、RSA、站内链接
 // Manual ad sync: create/update ad groups, keywords, negatives, RSA and sitelinks from track ads-sync configs
 function buildAdSyncScript(fetchUrl, resultUrl) {
-  return `// BonusArrive Ad Sync (MANUAL — run only when you intend to sync ad groups)
+  return `// BonusArrive Ad Sync (MANUAL — risk checks run only when this script runs)
 // Server fetch: ${fetchUrl}
 // Server result: ${resultUrl}
 // 1) Generate configs locally (bat 2) -> 13_push_ads_sync.bat
 // 2) Paste this script into Google Ads (MCC or client account)
 // 3) Keep APPLY_CHANGES = false, click Preview/Run, read logs
-// 4) Set APPLY_CHANGES = true and Run again to write
-// Safe defaults: ADD missing keywords / negatives / sitelinks / RSA; remove only default "广告组 1" / "Ad group 1" after real groups exist; never pause or remove existing keywords.
+// 4) APPLY_RISK_PAUSES controls campaign pauses only. APPLY_CHANGES controls ad group sync only.
+// 5) APPLY_BUDGET_CAPS only reduces excessive daily budgets. Schedule daily on the full MCC.
+// Never enables a campaign. Run at MCC level for a combined limit across accounts.
 
 var API_FETCH_URL = '${fetchUrl}';
 var API_RESULT_URL = '${resultUrl}';
 var APPLY_CHANGES = false;
+var APPLY_RISK_PAUSES = false;
+var APPLY_BUDGET_CAPS = false;
+var RISK_TIME_ZONE = 'UTC'; // Must match the owner's risk policy on the server
 var MAX_CAMPAIGNS_PER_RUN = 25;
 
 function main() {
+  var accounts = [];
   if (isMccAccount()) {
     var accountIterator = MccApp.accounts().withCondition('CanManageClients = FALSE').get();
-    while (accountIterator.hasNext()) {
-      MccApp.select(accountIterator.next());
-      processAccount();
-    }
+    while (accountIterator.hasNext()) accounts.push(accountIterator.next());
   } else {
-    processAccount();
+    accounts.push(null);
   }
+  var now = new Date();
+  var preview = AdsApp.getExecutionInfo().isPreview();
+  var risk = {apply: APPLY_RISK_PAUSES && !preview, zone: RISK_TIME_ZONE,
+      day: Utilities.formatDate(now, RISK_TIME_ZONE, 'yyyy-MM-dd'), spend: []};
+  var seen = Object.create(null);
+  var names = [];
+  // Collect the whole MCC before deciding: a later account can trip a platform-wide hold.
+  accounts.forEach(function (account) {
+    if (account) MccApp.select(account);
+    collectSpend(now, risk, names, seen);
+  });
+  if (!names.length) return;
+  var decision = fetchConfigs(names, risk);
+  if (!decision) return;
+  if (!decision.riskEnabled) {
+    console.warn('BonusArrive risk checks disabled on server; no risk pauses applied');
+    if (APPLY_RISK_PAUSES || APPLY_BUDGET_CAPS) throw new Error('Enable owner risk policy before applying risk actions');
+  } else if (!Array.isArray(decision.budgets)) {
+    console.warn('No budget decisions: upgrade ads_runner for automatic caps');
+  }
+  // All risk actions take precedence over sync, even beyond MAX_CAMPAIGNS_PER_RUN.
+  accounts.forEach(function (account) {
+    if (account) MccApp.select(account);
+    processAccount(decision, risk.apply, preview);
+  });
 }
 
 function isMccAccount() {
@@ -655,31 +682,152 @@ function isMccAccount() {
   }
 }
 
-function processAccount() {
+function campaignKey(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+function collectSpend(now, risk, names, seen) {
+  var account = AdsApp.currentAccount();
+  var zone = account.getTimeZone();
+  var currency = account.getCurrencyCode();
+  var start = Utilities.formatDate(new Date(now.getTime() - 48 * 3600000), zone, 'yyyy-MM-dd');
+  var end = Utilities.formatDate(now, zone, 'yyyy-MM-dd');
+  var costs = Object.create(null);
+  var rows = AdsApp.search('SELECT campaign.id, campaign.name, campaign.status, campaign_budget.amount_micros, ' +
+      'metrics.cost_micros FROM campaign WHERE campaign.status != REMOVED');
+  while (rows.hasNext()) {
+    var row = rows.next();
+    var id = String(row.campaign.id);
+    var name = row.campaign.name;
+    var key = campaignKey(name);
+    // The existing sync protocol routes by name. Never guess which duplicate to pause.
+    if (seen[key]) throw new Error('Duplicate campaign name across accounts: ' + name);
+    seen[key] = true;
+    names.push(name);
+    costs[id] = {id: id, name: name, currency: currency, today: 0,
+        lifetime: Number(row.metrics.costMicros || 0) / 1000000};
+    if (row.campaign.status === 'ENABLED') {
+      var budget = Number(row.campaignBudget && row.campaignBudget.amountMicros || 0) / 1000000;
+      if (budget > 0) costs[id].budget = budget;
+      else console.warn(name + ': daily budget unavailable, check manually');
+    }
+    risk.spend.push(costs[id]);
+  }
+  var hourly = AdsApp.search('SELECT campaign.id, segments.date, segments.hour, metrics.cost_micros FROM campaign ' +
+      "WHERE campaign.status != REMOVED AND segments.date BETWEEN '" + start + "' AND '" + end + "'");
+  var bucket = Object.create(null);
+  while (hourly.hasNext()) {
+    var h = hourly.next();
+    var cost = costs[String(h.campaign.id)];
+    if (!cost) throw new Error('Campaigns changed during risk snapshot, please rerun');
+    var hour = h.segments.date + ' ' + Number(h.segments.hour || 0);
+    if (!bucket[hour]) {
+      bucket[hour] = Utilities.formatDate(Utilities.parseDate(hour, zone, 'yyyy-MM-dd H'), risk.zone, 'yyyy-MM-dd');
+    }
+    if (bucket[hour] === risk.day) cost.today += Number(h.metrics.costMicros || 0);
+  }
+  Object.keys(costs).forEach(function (id) { costs[id].today /= 1000000; });
+}
+
+function checkBudget(campaign, item, apply) {
+  var currency = AdsApp.currentAccount().getCurrencyCode();
+  var details = 'offer=' + item.offerId + ' capUSD=' + item.capUsd +
+      ' ROAS=' + (item.roas == null ? 'n/a' : item.roas) +
+      ' pendingRoomUSD=' + (item.remainingPendingUsd == null ? 'unset' : item.remainingPendingUsd);
+  var result = {campaignName: campaign.getName(), status: 'SKIPPED', message: details};
+  try {
+    if (campaign.isPaused()) return null;
+    if (String(campaign.getId()) !== String(item.id) || currency !== item.currency) {
+      throw new Error('campaign ID or currency changed; rerun');
+    }
+    var budget = campaign.getBudget();
+    if (budget.getType() !== 'DAILY' || budget.isExplicitlyShared()) {
+      throw new Error('shared or non-daily budget: review manually');
+    }
+    var current = Number(budget.getAmount());
+    var max = Number(item.target);
+    if (!(current > 0 && max > 0 && isFinite(current) && isFinite(max))) throw new Error('invalid budget');
+    if (current <= max) {
+      console.log(campaign.getName() + ' budget OK ' + current + ' ' + currency + ' ' + details);
+      return null;
+    }
+    var units = /^(JPY|KRW|VND|CLP|ISK|PYG|XAF|XOF|XPF|BIF|DJF|GNF|KMF|RWF|UGX|VUV)$/.test(currency) ? 1 : 100;
+    var target = Math.floor(Math.round(max * 1000000) / (1000000 / units)) / units;
+    if (target <= 0 || target > max || target >= current) throw new Error('below currency minimum; review manually');
+    details += ' ' + currency + ' ' + current + ' -> ' + target;
+    result.message = 'would lower budget: ' + details;
+    if (apply) {
+      budget.setAmount(target);
+      var check = AdsApp.campaigns().withIds([campaign.getId()]).get();
+      if (!check.hasNext() || Number(check.next().getBudget().getAmount()) !== target) {
+        throw new Error('budget change not confirmed');
+      }
+      result.status = 'APPLIED';
+      result.message = 'budget lowered: ' + details;
+    }
+  } catch (e) {
+    result.status = 'FAILED';
+    result.message = 'budget check failed: ' + details + ' ' + e;
+  }
+  console.log(campaign.getName() + ' ' + result.message);
+  return result;
+}
+
+function processAccount(decision, applyRisk, preview) {
   var account = AdsApp.currentAccount();
   console.log('Ad Sync account=' + account.getName() + ' customerId=' + account.getCustomerId());
-  var campaigns = {};
-  var names = [];
+  var campaigns = Object.create(null);
   var it = AdsApp.campaigns().withCondition('Status != REMOVED').get();
   while (it.hasNext()) {
     var c = it.next();
-    campaigns[c.getName().toLowerCase()] = c;
-    names.push(c.getName());
+    campaigns[campaignKey(c.getName())] = c;
   }
-  if (names.length === 0) {
-    console.log('no campaigns in this account');
-    return;
-  }
-  var configs = fetchConfigs(names);
-  if (!configs.length) {
-    console.log('no sync configs matched this account\\'s campaigns');
-    return;
-  }
-  configs = configs.slice(0, MAX_CAMPAIGNS_PER_RUN);
+  var pauseResults = [];
+  decision.pauses.forEach(function (p) {
+    var key = campaignKey(p.campaignName);
+    var campaign = campaigns[key];
+    if (!campaign) return;
+    delete campaigns[key]; // No ad changes even if pause fails or is preview-only
+    var message = 'offer=' + p.offerId + ' ' + p.state + ' ' + p.reason;
+    var status = 'SKIPPED';
+    try {
+      if (campaign.isPaused()) {
+        message = 'already paused: ' + message;
+        status = 'PAUSED';
+      } else if (!applyRisk) {
+        message = 'would pause: ' + message;
+      } else {
+        campaign.pause();
+        var check = AdsApp.campaigns().withIds([campaign.getId()]).get();
+        if (!check.hasNext() || !check.next().isPaused()) throw new Error('pause not confirmed');
+        message = 'paused: ' + message;
+        status = 'PAUSED';
+      }
+    } catch (e) {
+      status = 'FAILED';
+      message = 'pause failed: ' + message + ' ' + e;
+    }
+    console.log(campaign.getName() + ' ' + message);
+    pauseResults.push({campaignName: campaign.getName(), status: status, message: message});
+  });
+  if (pauseResults.length) postResults(pauseResults, !applyRisk);
+  var applyBudget = APPLY_BUDGET_CAPS && !preview;
+  var budgetResults = Object.create(null);
+  if (decision.riskEnabled) (decision.budgets || []).forEach(function (item) {
+    var key = campaignKey(item.campaignName);
+    if (!campaigns[key]) return;
+    var result = checkBudget(campaigns[key], item, applyBudget);
+    if (!result) return;
+    budgetResults[key] = result;
+    if (result.status === 'FAILED') delete campaigns[key];
+  });
+  var configs = decision.campaigns.filter(function (cfg) {
+    return !!campaigns[campaignKey(cfg.campaignName)];
+  }).slice(0, MAX_CAMPAIGNS_PER_RUN);
   var results = [];
   for (var i = 0; i < configs.length; i++) {
     var cfg = configs[i];
-    var campaign = campaigns[String(cfg.campaignName || '').toLowerCase()];
+    var campaign = campaigns[campaignKey(cfg.campaignName)];
     var payload = cfg.payload || {};
     if (!campaign) {
       results.push({campaignName: cfg.campaignName, status: 'SKIPPED', message: 'campaign not in account'});
@@ -691,42 +839,59 @@ function processAccount() {
       results.push({campaignName: cfg.campaignName || campaign.getName(), status: 'FAILED', message: String(e)});
     }
   }
-  postResults(results);
+  // Keep both outcomes in the same campaign receipt, even on a budget-only run.
+  var syncResults = [];
+  results.forEach(function (result) {
+    var key = campaignKey(result.campaignName);
+    var budget = budgetResults[key];
+    if (!budget) { syncResults.push(result); return; }
+    if (APPLY_CHANGES && !preview) {
+      result.message = budget.message + '; ' + result.message;
+      syncResults.push(result);
+      delete budgetResults[key];
+    } else {
+      budget.message += '; ' + result.message;
+    }
+  });
+  if (syncResults.length) postResults(syncResults, preview || !APPLY_CHANGES);
+  var receipts = Object.keys(budgetResults).map(function (key) { return budgetResults[key]; });
+  if (receipts.length) postResults(receipts, !applyBudget);
 }
 
-function fetchConfigs(campaignNames) {
+function fetchConfigs(campaignNames, risk) {
   try {
     var response = UrlFetchApp.fetch(API_FETCH_URL, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({campaigns: campaignNames}),
+      payload: JSON.stringify({campaigns: campaignNames, risk: risk}),
       muteHttpExceptions: true,
       followRedirects: true
     });
     console.log('ads-sync fetch http=' + response.getResponseCode());
     if (response.getResponseCode() !== 200) {
       console.error('ads-sync fetch body=' + response.getContentText());
-      return [];
+      return null;
     }
     var data = JSON.parse(response.getContentText() || '{}');
-    return data.campaigns || [];
+    if (!Array.isArray(data.campaigns) || !Array.isArray(data.pauses)) throw new Error('Upgrade ads_runner first');
+    return data;
   } catch (e) {
     console.error('ads-sync fetch failed: ' + e);
-    return [];
+    return null;
   }
 }
 
-function postResults(results) {
+function postResults(results, preview) {
   try {
     var response = UrlFetchApp.fetch(API_RESULT_URL, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({preview: !APPLY_CHANGES, results: results}),
+      payload: JSON.stringify({preview: preview, results: results}),
       muteHttpExceptions: true,
       followRedirects: true
     });
     console.log('ads-sync result http=' + response.getResponseCode() +
-        ' preview=' + (!APPLY_CHANGES) + ' count=' + results.length);
+        ' preview=' + preview + ' count=' + results.length);
   } catch (e) {
     console.error('ads-sync result post failed: ' + e);
   }
@@ -740,6 +905,7 @@ function syncCampaign(campaign, payload) {
     negativesAdded: 0,
     rsaCreated: 0,
     sitelinksAdded: 0,
+    sitelinksUpdated: 0,
     skipped: 0,
     errors: []
   };
@@ -759,6 +925,7 @@ function syncCampaign(campaign, payload) {
       ' neg+=' + summary.negativesAdded +
       ' rsa+=' + summary.rsaCreated +
       ' site+=' + summary.sitelinksAdded +
+      ' site~=' + summary.sitelinksUpdated +
       ' skip=' + summary.skipped +
       (summary.errors.length ? ' errors=' + summary.errors.slice(0, 3).join('; ') : '');
   if (!APPLY_CHANGES) {
@@ -806,12 +973,15 @@ function findAdGroup(campaign, name) {
   return it.hasNext() ? it.next() : null;
 }
 
-function syncAdGroup(campaign, groupCfg, finalUrl, summary) {
+function syncAdGroup(campaign, groupCfg, campaignFinalUrl, summary) {
   var name = String(groupCfg.name || '').trim();
   if (!name) {
     summary.errors.push('ad group missing name');
     return;
   }
+  // 广告组级落地优先 (Product/Coupon 核验子页); 否则系列首页
+  // Prefer ad-group landing (verified Product/Coupon paths); else campaign homepage
+  var finalUrl = String(groupCfg.finalUrl || campaignFinalUrl || '').trim();
   var adGroup = findAdGroup(campaign, name);
   if (!adGroup) {
     if (!APPLY_CHANGES) {
@@ -847,6 +1017,13 @@ function previewMissingAdGroup(groupCfg, finalUrl, summary) {
     var item = sitelinks[j] || {};
     if (String(item.text || '').trim() && String(item.finalUrl || '').trim()) summary.sitelinksAdded++;
   }
+}
+
+function normalizeUrl(url) {
+  var value = String(url || '').trim().toLowerCase();
+  if (!value) return '';
+  if (value.charAt(value.length - 1) === '/') value = value.substring(0, value.length - 1);
+  return value;
 }
 
 function syncKeywords(adGroup, keywords, summary) {
@@ -954,16 +1131,40 @@ function syncSitelinks(adGroup, sitelinks, summary) {
   var sit = adGroup.extensions().sitelinks().get();
   while (sit.hasNext()) {
     var s = sit.next();
-    existing[String(s.getLinkText() || '').toLowerCase()] = true;
+    existing[String(s.getLinkText() || '').toLowerCase()] = s;
   }
   for (var i = 0; i < sitelinks.length; i++) {
     var item = sitelinks[i] || {};
     var text = String(item.text || '').trim();
     var url = String(item.finalUrl || '').trim();
     if (!text || !url) continue;
-    if (existing[text.toLowerCase()]) {
-      summary.skipped++;
-      continue;
+    var key = text.toLowerCase();
+    var current = existing[key];
+    if (current) {
+      var currentUrl = '';
+      try { currentUrl = String(current.getFinalUrl() || ''); } catch (e1) { currentUrl = ''; }
+      if (normalizeUrl(currentUrl) === normalizeUrl(url)) {
+        summary.skipped++;
+        continue;
+      }
+      // 文案相同但落地页变了 (homepage → 核验子页): 更新 URL
+      // Same link text but landing changed (homepage → verified path): update URL
+      if (!APPLY_CHANGES) {
+        summary.sitelinksUpdated++;
+        continue;
+      }
+      try {
+        if (typeof current.setFinalUrl === 'function') {
+          current.setFinalUrl(url);
+          summary.sitelinksUpdated++;
+          continue;
+        }
+      } catch (e2) { /* fall through to remove+add */ }
+      try { current.remove(); } catch (e3) {
+        summary.errors.push('sitelink update remove ' + text + ': ' + e3);
+        continue;
+      }
+      delete existing[key];
     }
     if (!APPLY_CHANGES) {
       summary.sitelinksAdded++;
@@ -980,8 +1181,9 @@ function syncSitelinks(adGroup, sitelinks, summary) {
       continue;
     }
     adGroup.addSitelink(op.getResult());
-    existing[text.toLowerCase()] = true;
-    summary.sitelinksAdded++;
+    existing[key] = op.getResult();
+    if (current) summary.sitelinksUpdated++;
+    else summary.sitelinksAdded++;
   }
 }
 
@@ -1155,7 +1357,9 @@ function GoogleAdsScriptPanel({
                 <div>
                   <h4>{activeTemplate.title}</h4>
                   <p className="field-help">
-                    Showing a compact preview. Expand to view the full script content.
+                    {activeTemplate.id === 'adsync'
+                      ? '每日检查：APPLY_BUDGET_CAPS 仅下调超额预算，APPLY_RISK_PAUSES 控制暂停。默认预览。'
+                      : 'Showing a compact preview. Expand to view the full script content.'}
                   </p>
                 </div>
                 <div className="google-ads-script-panel__template-actions">

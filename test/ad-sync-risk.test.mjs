@@ -1,0 +1,157 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+// Execute the exact script copied from the panel, with no network or real Google Ads mutations.
+const panel = readFileSync(new URL('../src/components/GoogleAdsScriptPanel/GoogleAdsScriptPanel.jsx', import.meta.url), 'utf8')
+const builder = panel.slice(panel.indexOf('function buildAdSyncScript('), panel.indexOf('const AD_SYNC_GOOGLE_ADS_SCRIPT'))
+const script = vm.runInNewContext(builder + '\nbuildAdSyncScript("fetch", "result")')
+const iterator = rows => {
+  let i = 0
+  return { hasNext: () => i < rows.length, next: () => rows[i++] }
+}
+
+function simulate({ apply = false, preview = false, confirm = true, paused = false, count = 1, mcc = false,
+  held = true, applyBudget = false, shared = false, target = 10, currency = 'USD', sync = false } = {}) {
+  const requests = []
+  const writes = []
+  const budgets = []
+  const synced = []
+  let selected = 0
+  const accounts = mcc ? [0, 1] : [0]
+  const campaigns = accounts.map(a => Array.from({ length: count }, (_, i) => {
+    const name = `Offer${a}_${i}`
+    let stopped = paused
+    let amount = 25
+    return {
+      getName: () => name,
+      getId: () => a * 100 + i + 1,
+      isPaused: () => stopped,
+      pause() { writes.push(name); stopped = confirm },
+      getBudget: () => ({
+        getType: () => 'DAILY', isExplicitlyShared: () => shared, getAmount: () => amount,
+        setAmount(value) { budgets.push(value); if (confirm) amount = value },
+      }),
+    }
+  }))
+  const env = {
+    console: { log() {}, warn() {}, error: e => assert.fail(String(e)) },
+    Utilities: {
+      formatDate: () => '2026-12-23',
+      parseDate: () => new Date('2026-12-23T01:00:00Z'),
+    },
+    AdsApp: {
+      getExecutionInfo: () => ({ isPreview: () => preview }),
+      currentAccount: () => ({
+        getName: () => String(selected), getCustomerId: () => String(selected),
+        getTimeZone: () => 'UTC', getCurrencyCode: () => currency,
+      }),
+      search: () => iterator(campaigns[selected].map(c => ({
+        campaign: { id: c.getId(), name: c.getName(), status: paused ? 'PAUSED' : 'ENABLED' },
+        campaignBudget: { amountMicros: '25000000' },
+        segments: { date: '2026-12-23', hour: 1 }, metrics: { costMicros: '1250000' },
+      }))),
+      campaigns() {
+        let rows = campaigns[selected]
+        return {
+          withCondition() { return this },
+          withIds(ids) { rows = rows.filter(c => ids.includes(c.getId())); return this },
+          get() { return iterator(rows) },
+        }
+      },
+    },
+    UrlFetchApp: {
+      fetch(url, opts) {
+        const req = JSON.parse(opts.payload)
+        requests.push(req)
+        const data = url === 'fetch' ? {
+          riskEnabled: true,
+          pauses: held ? req.campaigns.map(name => ({ campaignName: name.toLowerCase(), offerId: '5994', state: 'LOCKED', reason: 'Rejected' })) : [],
+          budgets: req.risk.spend.map(row => ({ campaignName: row.name, id: row.id,
+            offerId: '5994', currency, target, capUsd: 10, roas: null })),
+          // Even a stale server payload must not sync a held campaign.
+          campaigns: held || sync ? req.campaigns.map(campaignName => ({ campaignName })) : [],
+        } : {}
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(data) }
+      },
+    },
+  }
+  if (mcc) {
+    env.MccApp = {
+      accounts: () => ({ withCondition() { return this }, get: () => iterator(accounts.map(id => ({ id }))) }),
+      select: account => { selected = account.id },
+    }
+  }
+  vm.runInNewContext(script, env)
+  assert.equal(env.APPLY_CHANGES, false)
+  assert.equal(env.APPLY_RISK_PAUSES, false)
+  assert.equal(env.APPLY_BUDGET_CAPS, false)
+  env.APPLY_RISK_PAUSES = apply
+  env.APPLY_BUDGET_CAPS = applyBudget
+  env.syncCampaign = c => {
+    synced.push(c.getName())
+    return { campaignName: c.getName(), status: 'SKIPPED', message: 'preview: groups' }
+  }
+  env.main()
+  if (held) assert.deepEqual(synced, [])
+  return { requests, writes, budgets }
+}
+
+test('default dry run and native Google preview do not pause or commit', () => {
+  for (const options of [{}, { apply: true, preview: true }]) {
+    const { requests, writes } = simulate(options)
+    assert.deepEqual(writes, [])
+    assert.equal(requests[0].risk.apply, false)
+    assert.equal(requests[1].preview, true)
+    assert.match(requests[1].results[0].message, /would pause/)
+  }
+})
+
+test('MCC aggregates spend first and pauses all held campaigns beyond sync cap', () => {
+  const { requests, writes } = simulate({ apply: true, mcc: true, count: 26 })
+  assert.equal(requests[0].risk.spend.length, 52)
+  assert.equal(requests[0].risk.spend[0].today, 1.25)
+  assert.equal(requests[0].risk.apply, true)
+  assert.equal(new Set(writes).size, 52)
+  assert.equal(requests.length, 3)
+  assert.ok(requests.slice(1).every(r => !r.preview && r.results.every(item => item.status === 'PAUSED')))
+})
+
+test('pause must be confirmed; already paused campaigns are not written twice', () => {
+  const failed = simulate({ apply: true, confirm: false })
+  assert.equal(failed.requests[1].results[0].status, 'FAILED')
+  const existing = simulate({ apply: true, paused: true })
+  assert.deepEqual(existing.writes, [])
+  assert.equal(existing.requests[1].results[0].status, 'PAUSED')
+})
+
+test('budget caps are independent, preview-safe and never raise or adjust held campaigns', () => {
+  for (const flags of [{ apply: true }, { applyBudget: true, preview: true }]) {
+    const { requests, budgets } = simulate({ held: false, ...flags })
+    assert.equal(requests[0].risk.spend[0].budget, 25)
+    assert.deepEqual(budgets, [])
+    assert.equal(requests[1].preview, true)
+    assert.match(requests[1].results[0].message, /would lower budget/)
+  }
+  for (const options of [{ held: true }, { paused: true }, { target: 25 }, { target: 26 }]) {
+    assert.deepEqual(simulate({ held: false, applyBudget: true, ...options }).budgets, [])
+  }
+})
+
+test('budget-only pass covers the full MCC and keeps its receipt despite ad sync previews', () => {
+  const run = simulate({ held: false, applyBudget: true, mcc: true, count: 26, target: 12.3456, sync: true })
+  assert.equal(run.budgets.length, 52)
+  assert.ok(run.budgets.every(amount => amount === 12.34))
+  assert.deepEqual(run.writes, [])
+  assert.ok(run.requests.slice(1).every(req => !req.preview && req.results.every(r => r.status === 'APPLIED')))
+  assert.deepEqual(simulate({ held: false, applyBudget: true, currency: 'JPY', target: 10.8 }).budgets, [10])
+})
+
+test('shared budgets are not touched and unconfirmed reductions report failure', () => {
+  const shared = simulate({ held: false, applyBudget: true, shared: true })
+  assert.deepEqual(shared.budgets, [])
+  assert.equal(shared.requests[1].results[0].status, 'FAILED')
+  const failed = simulate({ held: false, applyBudget: true, confirm: false })
+  assert.equal(failed.requests[1].results[0].status, 'FAILED')
+})

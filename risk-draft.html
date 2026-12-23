@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BonusArrive 风控草稿</title>
+    <style>
+      body { margin: 0; padding: 0 12px; background: #f3f6fa; }
+      main { max-width: 980px; margin: 24px auto; }
+    </style>
+  </head>
+  <body>
+    <main id="root"></main>
+    <script type="module">
+      import { createElement } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import BonusRiskPanel from './src/components/AdsAdvisorSection/BonusRiskPanel.jsx'
+      createRoot(document.getElementById('root')).render(createElement(BonusRiskPanel, { local: true }))
+    </script>
+  </body>
+</html>

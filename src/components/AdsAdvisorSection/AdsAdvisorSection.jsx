@@ -3,6 +3,7 @@ import { buildQueryString, formatTableValue, requestApi } from '../../lib/adsPor
 import '../AffiliatePostBackManagementSection/AffiliatePostBackManagementSection.css'
 import './AdsAdvisorSection.css'
 import ApprovalPanel from './ApprovalPanel'
+import BonusRiskPanel from './BonusRiskPanel'
 import ScriptActionsPanel from './ScriptActionsPanel'
 
 const TABS = [
@@ -10,6 +11,7 @@ const TABS = [
   { id: 'actions', label: 'Script Actions' },
   { id: 'approval', label: 'Approval & Cash Flow' },
   { id: 'plan', label: 'Pre-launch Plan' },
+  { id: 'risk', label: 'BonusArrive 风控' },
 ]
 
 const DECISION_HINTS = {
@@ -310,7 +312,7 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
         <span className="pb-sub">Decide before launch, review every day after launch</span>
       </div>
 
-      <div className="pb-tabs" role="tablist">
+      <div className="pb-tabs" role="tablist" style={{ flexWrap: 'wrap' }}>
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -346,6 +348,9 @@ function AdsAdvisorSection({ token, showOwnerFilter, ownerOptions }) {
       {activeTab === 'approval' ? (
         <ApprovalPanel token={token} owner={owner} showOwnerFilter={showOwnerFilter} />
       ) : null}
+      {activeTab === 'risk' && (showOwnerFilter && !owner
+        ? <p className="pb-section">请先选择一个 Owner，风控配置不能跨账户批量修改。</p>
+        : <BonusRiskPanel key={owner} token={token} owner={owner} />)}
       {activeTab === 'review' ? (
         <div className="pb-section">
           <div className="pb-toolbar">
