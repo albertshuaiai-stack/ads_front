@@ -734,6 +734,10 @@ function checkBudget(campaign, item, apply) {
   var details = 'offer=' + item.offerId + ' capUSD=' + item.capUsd +
       ' ROAS=' + (item.roas == null ? 'n/a' : item.roas) +
       ' pendingRoomUSD=' + (item.remainingPendingUsd == null ? 'unset' : item.remainingPendingUsd);
+  if (item.pendingPaceUsd != null && item.roas != null) {
+    details += ' paceScope=' + (item.platformLimited ? 'platform' : 'offer') +
+        ' pendingPerDayUSD=' + item.pendingPaceUsd + ' limitingDays=' + item.paceDays;
+  }
   var result = {campaignName: campaign.getName(), status: 'SKIPPED', message: details};
   try {
     if (campaign.isPaused()) return null;

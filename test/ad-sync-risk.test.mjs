@@ -13,7 +13,7 @@ const iterator = rows => {
 }
 
 function simulate({ apply = false, preview = false, confirm = true, paused = false, count = 1, mcc = false,
-  held = true, applyBudget = false, shared = false, target = 10, currency = 'USD', sync = false } = {}) {
+  held = true, applyBudget = false, shared = false, target = 10, currency = 'USD', sync = false, pace = {} } = {}) {
   const requests = []
   const writes = []
   const budgets = []
@@ -69,7 +69,7 @@ function simulate({ apply = false, preview = false, confirm = true, paused = fal
           riskEnabled: true,
           pauses: held ? req.campaigns.map(name => ({ campaignName: name.toLowerCase(), offerId: '5994', state: 'LOCKED', reason: 'Rejected' })) : [],
           budgets: req.risk.spend.map(row => ({ campaignName: row.name, id: row.id,
-            offerId: '5994', currency, target, capUsd: 10, roas: null })),
+            offerId: '5994', currency, target, capUsd: 10, roas: null, ...pace })),
           // Even a stale server payload must not sync a held campaign.
           campaigns: held || sync ? req.campaigns.map(campaignName => ({ campaignName })) : [],
         } : {}
@@ -136,6 +136,17 @@ test('budget caps are independent, preview-safe and never raise or adjust held c
   }
   for (const options of [{ held: true }, { paused: true }, { target: 25 }, { target: 26 }]) {
     assert.deepEqual(simulate({ held: false, applyBudget: true, ...options }).budgets, [])
+  }
+})
+
+test('age-paced budget previews show the limiting horizon and scope without spending', () => {
+  for (const platformLimited of [false, true]) {
+    const pace = { platformLimited, pendingPaceUsd: 3.75, paceDays: 40, roas: 3, capUsd: 1.25 }
+    const { requests, budgets } = simulate({ held: false, target: 1.25, pace })
+    assert.deepEqual(budgets, [])
+    const message = requests[1].results[0].message
+    assert.ok(message.includes(`paceScope=${platformLimited ? 'platform' : 'offer'}`))
+    assert.match(message, /pendingPerDayUSD=3.75 limitingDays=40 USD 25 -> 1.25/)
   }
 })
 
