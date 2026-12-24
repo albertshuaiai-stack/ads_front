@@ -660,7 +660,8 @@ function main() {
   });
   if (!names.length) return;
   var decision = fetchConfigs(names, risk);
-  if (!decision) return;
+  // A failed fetch must fail the run, so a scheduled check is never reported as passed.
+  if (!decision) throw new Error('ads-sync fetch failed: no risk checks applied, see log above');
   if (!decision.riskEnabled) {
     console.warn('BonusArrive risk checks disabled on server; no risk pauses applied');
     if (APPLY_RISK_PAUSES || APPLY_BUDGET_CAPS) throw new Error('Enable owner risk policy before applying risk actions');

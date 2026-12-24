@@ -12,7 +12,7 @@ const iterator = rows => {
   return { hasNext: () => i < rows.length, next: () => rows[i++] }
 }
 
-function simulate({ apply = false, preview = false, confirm = true, paused = false, count = 1, mcc = false,
+function simulate({ apply = false, preview = false, confirm = true, paused = false, count = 1, mcc = false, current = 25,
   held = true, applyBudget = false, shared = false, target = 10, currency = 'USD', sync = false, pace = {} } = {}) {
   const requests = []
   const writes = []
@@ -23,7 +23,7 @@ function simulate({ apply = false, preview = false, confirm = true, paused = fal
   const campaigns = accounts.map(a => Array.from({ length: count }, (_, i) => {
     const name = `Offer${a}_${i}`
     let stopped = paused
-    let amount = 25
+    let amount = current
     return {
       getName: () => name,
       getId: () => a * 100 + i + 1,
@@ -49,7 +49,7 @@ function simulate({ apply = false, preview = false, confirm = true, paused = fal
       }),
       search: () => iterator(campaigns[selected].map(c => ({
         campaign: { id: c.getId(), name: c.getName(), status: paused ? 'PAUSED' : 'ENABLED' },
-        campaignBudget: { amountMicros: '25000000' },
+        campaignBudget: { amountMicros: String(current * 1000000) },
         segments: { date: '2026-12-23', hour: 1 }, metrics: { costMicros: '1250000' },
       }))),
       campaigns() {
@@ -139,14 +139,42 @@ test('budget caps are independent, preview-safe and never raise or adjust held c
   }
 })
 
-test('age-paced budget previews show the limiting horizon and scope without spending', () => {
+test('a $20 ceiling leaves $12 and $20 alone and lowers $25 to $16 with headroom', () => {
+  const pace = { pendingPaceUsd: 60, paceDays: 5, remainingPendingUsd: 300, roas: 3, capUsd: 20 }
+  for (const current of [12, 20, 25]) {
+    const run = simulate({ held: false, current, applyBudget: true, target: current > 20 ? 16 : current, pace })
+    assert.deepEqual(run.budgets, current > 20 ? [16] : [])
+    assert.deepEqual(run.writes, [])
+  }
+})
+
+test('budget previews show the next expected decision horizon and scope without spending', () => {
   for (const platformLimited of [false, true]) {
-    const pace = { platformLimited, pendingPaceUsd: 3.75, paceDays: 40, roas: 3, capUsd: 1.25 }
-    const { requests, budgets } = simulate({ held: false, target: 1.25, pace })
+    const pace = { platformLimited, pendingPaceUsd: 60, paceDays: 5, roas: 3, capUsd: 20 }
+    const { requests, budgets } = simulate({ held: false, target: 16, pace })
     assert.deepEqual(budgets, [])
     const message = requests[1].results[0].message
     assert.ok(message.includes(`paceScope=${platformLimited ? 'platform' : 'offer'}`))
-    assert.match(message, /pendingPerDayUSD=3.75 limitingDays=40 USD 25 -> 1.25/)
+    assert.match(message, /capUSD=20 .*pendingPerDayUSD=60 limitingDays=5 USD 25 -> 16/)
+  }
+})
+
+test('a failed server check fails the run instead of passing silently', () => {
+  for (const code of [400, 500]) {
+    const env = {
+      console: { log() {}, warn() {}, error() {} },
+      Utilities: { formatDate: () => '2026-12-23', parseDate: () => new Date() },
+      AdsApp: {
+        getExecutionInfo: () => ({ isPreview: () => false }),
+        currentAccount: () => ({ getTimeZone: () => 'UTC', getCurrencyCode: () => 'USD' }),
+        search: () => iterator([{ campaign: { id: 1, name: 'One', status: 'ENABLED' },
+          campaignBudget: { amountMicros: '1000000' }, segments: { date: '2026-12-23', hour: 1 },
+          metrics: { costMicros: '0' } }]),
+      },
+      UrlFetchApp: { fetch: () => ({ getResponseCode: () => code, getContentText: () => 'Incomplete spend snapshot' }) },
+    }
+    vm.runInNewContext(script, env)
+    assert.throws(() => env.main(), /ads-sync fetch failed/)
   }
 })
 

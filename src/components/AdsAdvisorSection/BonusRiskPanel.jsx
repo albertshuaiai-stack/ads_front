@@ -145,10 +145,10 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
         <section>
           <div><h4>投放上限 · USD</h4><p>同一 Offer 共用日额度。预算超额只下调，实际花费或待确认佣金触线时临停。</p></div>
           <div className="risk-fields">
-            <div className="risk-auto">单个 Offer 日预算<strong>自动计算 · 首单前 $10</strong></div>
+            <div className="risk-auto">单个 Offer 日预算上限<strong>自动计算 · 首单前 $10</strong></div>
             {input('platformDailyUsd')}
             {input('offerPendingUsd')}{input('platformPendingUsd')}
-            <p className="risk-formula">出单后按 45 天确认周期、每笔订单的账龄和 ROAS 计算日预算。临近上限时收紧预算，逾期未确认的订单仍占额度。未设单个 Offer 待确认上限时，每日最多 $10。</p>
+            <p className="risk-formula">出单后按剩余待确认额度 ÷ ROAS ÷ 距下一批预计确认的天数计算上限（按 45 天估算）。预算不超过上限就不改，超过时降到上限的 80%，逾期未确认仍占额度。未设单个 Offer 待确认上限时，每日最多 $10。</p>
           </div>
         </section>
         <section>
