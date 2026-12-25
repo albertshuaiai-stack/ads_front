@@ -148,6 +148,17 @@ test('a $20 ceiling leaves $12 and $20 alone and lowers $25 to $16 with headroom
   }
 })
 
+test('unified cap receipts distinguish full-day budget, actual room and campaign currency', () => {
+  const pace = { limitingRule: 'offer capital', capUsd: 8, spentTodayUsd: 1,
+    remainingTodayUsd: 7, plannedBudgetUsd: 6.4, lifetimeCostUsd: 100 }
+  const run = simulate({ held: false, applyBudget: true, current: 10, target: 6.4, pace })
+  assert.deepEqual(run.budgets, [6.4])
+  assert.match(run.requests[1].results[0].message,
+    /limitingRule=offer capital spentTodayUSD=1 remainingTodayUSD=7 plannedBudgetUSD=6.4 lifetimeCostUSD=100/)
+  assert.match(simulate().requests[1].results[0].message, /remainingTodayUSD=0/)
+  assert.equal(simulate({ current: 0 }).requests[0].risk.spend[0].budgetMissing, true)
+})
+
 test('budget previews show the next expected decision horizon and scope without spending', () => {
   for (const platformLimited of [false, true]) {
     const pace = { platformLimited, pendingPaceUsd: 60, paceDays: 5, roas: 3, capUsd: 20 }

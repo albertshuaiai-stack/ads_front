@@ -638,6 +638,12 @@ var APPLY_RISK_PAUSES = false;
 var APPLY_BUDGET_CAPS = false;
 var RISK_TIME_ZONE = 'UTC'; // Must match the owner's risk policy on the server
 var MAX_CAMPAIGNS_PER_RUN = 25;
+// 2026-12-24 一个 offer 拆成多个系列 (Brand Exact / Brand Product / Brand Coupon): 账户里还没有的系列由本脚本用批量上传新建 (暂停状态)
+// Since 2026-12-24 an offer is split into several campaigns; configs missing from the account are created here by bulk upload (paused)
+var APPLY_CREATE_CAMPAIGNS = false;
+// 新系列都已存在时暂停老系列 (老系列停掉, 历史花费保留) / pause the legacy campaign once all its split campaigns exist
+var APPLY_LEGACY_PAUSE = false;
+var MAX_CREATE_CAMPAIGNS_PER_RUN = 50;
 
 function main() {
   var accounts = [];
@@ -650,7 +656,7 @@ function main() {
   var now = new Date();
   var preview = AdsApp.getExecutionInfo().isPreview();
   var risk = {apply: APPLY_RISK_PAUSES && !preview, zone: RISK_TIME_ZONE,
-      day: Utilities.formatDate(now, RISK_TIME_ZONE, 'yyyy-MM-dd'), spend: []};
+      day: Utilities.formatDate(now, RISK_TIME_ZONE, 'yyyy-MM-dd'), spend: [], accountOf: Object.create(null), accountIds: []};
   var seen = Object.create(null);
   var names = [];
   // Collect the whole MCC before deciding: a later account can trip a platform-wide hold.
@@ -659,6 +665,7 @@ function main() {
     collectSpend(now, risk, names, seen);
   });
   if (!names.length) return;
+  risk.accountIds.sort();
   var decision = fetchConfigs(names, risk);
   // A failed fetch must fail the run, so a scheduled check is never reported as passed.
   if (!decision) throw new Error('ads-sync fetch failed: no risk checks applied, see log above');
@@ -671,8 +678,12 @@ function main() {
   // All risk actions take precedence over sync, even beyond MAX_CAMPAIGNS_PER_RUN.
   accounts.forEach(function (account) {
     if (account) MccApp.select(account);
-    processAccount(decision, risk.apply, preview);
+    processAccount(decision, risk.apply, preview, risk);
   });
+}
+
+function accountIdOf(account) {
+  return account && account.getCustomerId ? String(account.getCustomerId()) : '';
 }
 
 function isMccAccount() {
@@ -691,6 +702,8 @@ function collectSpend(now, risk, names, seen) {
   var account = AdsApp.currentAccount();
   var zone = account.getTimeZone();
   var currency = account.getCurrencyCode();
+  var accountId = accountIdOf(account);
+  if (risk.accountIds.indexOf(accountId) < 0) risk.accountIds.push(accountId);
   var start = Utilities.formatDate(new Date(now.getTime() - 48 * 3600000), zone, 'yyyy-MM-dd');
   var end = Utilities.formatDate(now, zone, 'yyyy-MM-dd');
   var costs = Object.create(null);
@@ -705,12 +718,16 @@ function collectSpend(now, risk, names, seen) {
     if (seen[key]) throw new Error('Duplicate campaign name across accounts: ' + name);
     seen[key] = true;
     names.push(name);
+    risk.accountOf[key] = accountId;
     costs[id] = {id: id, name: name, currency: currency, today: 0,
         lifetime: Number(row.metrics.costMicros || 0) / 1000000};
     if (row.campaign.status === 'ENABLED') {
       var budget = Number(row.campaignBudget && row.campaignBudget.amountMicros || 0) / 1000000;
-      if (budget > 0) costs[id].budget = budget;
-      else console.warn(name + ': daily budget unavailable, check manually');
+      if (budget > 0 && isFinite(budget)) costs[id].budget = budget;
+      else {
+        costs[id].budgetMissing = true;
+        console.warn(name + ': daily budget unavailable, check manually');
+      }
     }
     risk.spend.push(costs[id]);
   }
@@ -735,6 +752,11 @@ function checkBudget(campaign, item, apply) {
   var details = 'offer=' + item.offerId + ' capUSD=' + item.capUsd +
       ' ROAS=' + (item.roas == null ? 'n/a' : item.roas) +
       ' pendingRoomUSD=' + (item.remainingPendingUsd == null ? 'unset' : item.remainingPendingUsd);
+  if (item.limitingRule != null) {
+    details += ' limitingRule=' + item.limitingRule + ' spentTodayUSD=' + item.spentTodayUsd +
+        ' remainingTodayUSD=' + item.remainingTodayUsd + ' plannedBudgetUSD=' + item.plannedBudgetUsd +
+        ' lifetimeCostUSD=' + item.lifetimeCostUsd;
+  }
   if (item.pendingPaceUsd != null && item.roas != null) {
     details += ' paceScope=' + (item.platformLimited ? 'platform' : 'offer') +
         ' pendingPerDayUSD=' + item.pendingPaceUsd + ' limitingDays=' + item.paceDays;
@@ -778,9 +800,153 @@ function checkBudget(campaign, item, apply) {
   return result;
 }
 
-function processAccount(decision, applyRisk, preview) {
+// ---- 拆分后的系列: 新建账户里还没有的系列, 全部就位后停老系列 (2026-12-24) ----
+// Split campaigns: create the ones missing from the account, then pause the legacy campaign once all exist
+
+function legacyOf(cfg) {
+  return String((cfg.payload || {}).legacyCampaignName || '');
+}
+
+// 新系列建在哪个账户: 老系列所在账户 -> 同 offer 其他系列所在账户 -> 同国家配置所在账户 -> 第一个账户
+// Which account gets the new campaign: where the legacy campaign lives -> where a sibling of the same offer lives -> same country -> first account
+function targetAccountFor(cfg, decision, risk) {
+  var legacy = legacyOf(cfg) || String(((cfg.payload || {}).create && (cfg.payload || {}).create.budgetFrom || {}).campaignName || '');
+  if (legacy && risk.accountOf[campaignKey(legacy)]) return risk.accountOf[campaignKey(legacy)];
+  var sibs = (decision.campaigns || []).filter(function (c) {
+    return String(c.offerId) === String(cfg.offerId) && !c.missing && risk.accountOf[campaignKey(c.campaignName)];
+  });
+  if (sibs.length) return risk.accountOf[campaignKey(sibs[0].campaignName)];
+  var sameCountry = (decision.campaigns || []).filter(function (c) {
+    return c.country === cfg.country && !c.missing && risk.accountOf[campaignKey(c.campaignName)];
+  });
+  if (sameCountry.length) return risk.accountOf[campaignKey(sameCountry[0].campaignName)];
+  return risk.accountIds[0] || '';
+}
+
+// 新系列日预算 = 老系列日预算 x 该组在老系列近 30 天的花费占比 (没有花费按点击占比, 都没有平均分), 按币种最小单位向下取整
+// New daily budget = legacy daily budget x the group's share of the legacy campaign's last-30-day spend (clicks when no spend, equal otherwise), floored to the currency unit
+function splitBudgets(legacyCampaign, legacy, siblings) {
+  var spend = Object.create(null);
+  var clicks = Object.create(null);
+  try {
+    var it = AdsApp.search('SELECT ad_group.name, metrics.cost_micros, metrics.clicks FROM ad_group ' +
+        'WHERE campaign.id = ' + legacyCampaign.getId() + ' AND segments.date DURING LAST_30_DAYS');
+    while (it.hasNext()) {
+      var row = it.next();
+      var g = row.adGroup.name;
+      spend[g] = (spend[g] || 0) + Number(row.metrics.costMicros || 0);
+      clicks[g] = (clicks[g] || 0) + Number(row.metrics.clicks || 0);
+    }
+  } catch (e) {
+    console.warn('ad group stats unavailable for ' + legacy + ', splitting equally: ' + e);
+  }
+  var groups = siblings.map(function (c) {
+    var bf = ((c.payload || {}).create || {}).budgetFrom || {};
+    var ag = ((c.payload || {}).adGroups || [])[0] || {};
+    return bf.adGroup || ag.name || c.campaignName;
+  });
+  var sumSpend = 0, sumClicks = 0;
+  groups.forEach(function (g) { sumSpend += spend[g] || 0; sumClicks += clicks[g] || 0; });
+  var basis = sumSpend > 0 ? 'spend' : sumClicks > 0 ? 'clicks' : 'equal';
+  var weights = groups.map(function (g) {
+    if (basis === 'spend') return spend[g] || 0;
+    if (basis === 'clicks') return clicks[g] || 0;
+    return 1;
+  });
+  var total = weights.reduce(function (a, b) { return a + b; }, 0) || 1;
+  return {groups: groups, basis: basis, share: function (i) { return weights[i] / total; }};
+}
+
+function floorBudget(amount, currency) {
+  var units = /^(JPY|KRW|VND|CLP|ISK|PYG|XAF|XOF|XPF|BIF|DJF|GNF|KMF|RWF|UGX|VUV)$/.test(currency) ? 1 : 100;
+  var v = Math.floor(Math.round(amount * 1000000) / (1000000 / units)) / units;
+  return Math.max(1 / units, v);
+}
+
+function csvCell(v) {
+  var s = String(v == null ? '' : v);
+  return /[",\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function createMissingCampaigns(decision, risk, accountId, preview, campaigns) {
+  var missing = (decision.campaigns || []).filter(function (c) { return c.missing; }).slice(0, MAX_CREATE_CAMPAIGNS_PER_RUN);
+  var rows = [];
+  var blockedOffers = Object.create(null);
+  (decision.pauses || []).forEach(function (p) { blockedOffers[String(p.offerId)] = true; });
+  missing.forEach(function (cfg) {
+    var name = cfg.campaignName;
+    if (campaigns[campaignKey(name)]) return;
+    if (targetAccountFor(cfg, decision, risk) !== accountId) return;
+    if (blockedOffers[String(cfg.offerId)]) { console.log(name + ' create skipped: offer ' + cfg.offerId + ' has a risk hold'); return; }
+    var legacy = legacyOf(cfg);
+    var legacyCampaign = legacy ? campaigns[campaignKey(legacy)] : null;
+    if (!legacyCampaign) { console.log(name + ' create skipped: legacy campaign ' + (legacy || '?') + ' not found in this account; create it manually'); return; }
+    var sibs = (decision.campaigns || []).filter(function (c) { return legacyOf(c) === legacy && !blockedOffers[String(c.offerId)]; });
+    var split = splitBudgets(legacyCampaign, legacy, sibs);
+    var idx = sibs.indexOf(cfg);
+    var currency = AdsApp.currentAccount().getCurrencyCode();
+    var legacyBudget = Number(legacyCampaign.getBudget().getAmount());
+    var budget = floorBudget(legacyBudget * split.share(Math.max(0, idx)), currency);
+    console.log(name + ' ' + (APPLY_CREATE_CAMPAIGNS && !preview ? 'create (paused)' : 'would create (paused)') +
+        ': budget ' + budget + ' ' + currency + ' = legacy ' + legacy + ' ' + legacyBudget + ' x share ' + split.share(Math.max(0, idx)).toFixed(3) + ' (' + split.basis + ')');
+    rows.push({Campaign: name, 'Campaign Type': 'Search', Networks: 'Google search', Budget: budget, 'Budget type': 'Daily', 'Campaign Status': 'Paused'});
+  });
+  if (!rows.length) return;
+  console.log('note: locations, languages and bid settings are not copied by this script; check them in Google Ads before enabling (campaigns are created Paused)');
+  if (!(APPLY_CREATE_CAMPAIGNS && !preview)) return;
+  var header = ['Campaign', 'Campaign Type', 'Networks', 'Budget', 'Budget type', 'Campaign Status'];
+  var csv = [header.join(',')].concat(rows.map(function (r) { return header.map(function (h) { return csvCell(r[h]); }).join(','); })).join('\\n');
+  try {
+    var upload = AdsApp.bulkUploads().newFile('bonusarrive_split_campaigns.csv');
+    upload.setContent(csv);
+    upload.apply();
+    console.log('bulk upload applied rows=' + rows.length + ' (next run fills ad groups and keywords)');
+  } catch (e) {
+    console.error('bulk upload failed: ' + e + ' csv=' + csv);
+  }
+}
+
+function applyLegacyPauses(decision, risk, accountId, preview, campaigns) {
+  var legs = Object.create(null);
+  (decision.campaigns || []).forEach(function (c) { if (!c.missing && legacyOf(c)) legs[legacyOf(c)] = true; });
+  Object.keys(legs).forEach(function (legacy) {
+    var legacyCampaign = campaigns[campaignKey(legacy)];
+    if (!legacyCampaign) return;
+    if (risk.accountOf[campaignKey(legacy)] && risk.accountOf[campaignKey(legacy)] !== accountId) return;
+    var sibs = (decision.campaigns || []).filter(function (c) { return legacyOf(c) === legacy; });
+    var present = sibs.filter(function (c) { return !!campaigns[campaignKey(c.campaignName)]; });
+    if (present.length !== sibs.length) {
+      console.log(legacy + ' legacy pause waits: ' + present.length + '/' + sibs.length + ' split campaigns exist in this account');
+      return;
+    }
+    var message = 'legacy campaign ' + legacy + ' has all ' + sibs.length + ' split campaigns';
+    var status = 'SKIPPED';
+    try {
+      if (legacyCampaign.isPaused()) {
+        status = 'PAUSED';
+        message = 'already paused: ' + message;
+      } else if (!(APPLY_LEGACY_PAUSE && !preview)) {
+        message = 'would pause legacy: ' + message;
+      } else {
+        legacyCampaign.pause();
+        var check = AdsApp.campaigns().withIds([legacyCampaign.getId()]).get();
+        if (!check.hasNext() || !check.next().isPaused()) throw new Error('pause not confirmed');
+        status = 'PAUSED';
+        message = 'legacy paused: ' + message;
+      }
+    } catch (e) {
+      status = 'FAILED';
+      message = 'legacy pause failed: ' + message + ' ' + e;
+    }
+    console.log(legacy + ' ' + message);
+    postResults([{campaignName: legacy, status: status, message: message}], !(APPLY_LEGACY_PAUSE && !preview || status === 'PAUSED'));
+  });
+}
+
+function processAccount(decision, applyRisk, preview, risk) {
   var account = AdsApp.currentAccount();
-  console.log('Ad Sync account=' + account.getName() + ' customerId=' + account.getCustomerId());
+  var accountId = accountIdOf(account);
+  console.log('Ad Sync account=' + account.getName() + ' customerId=' + accountId);
   var campaigns = Object.create(null);
   var it = AdsApp.campaigns().withCondition('Status != REMOVED').get();
   while (it.hasNext()) {
@@ -793,7 +959,7 @@ function processAccount(decision, applyRisk, preview) {
     var campaign = campaigns[key];
     if (!campaign) return;
     delete campaigns[key]; // No ad changes even if pause fails or is preview-only
-    var message = 'offer=' + p.offerId + ' ' + p.state + ' ' + p.reason;
+    var message = 'offer=' + p.offerId + ' ' + p.state + ' ' + p.reason + ' remainingTodayUSD=0';
     var status = 'SKIPPED';
     try {
       if (campaign.isPaused()) {
@@ -826,8 +992,10 @@ function processAccount(decision, applyRisk, preview) {
     budgetResults[key] = result;
     if (result.status === 'FAILED') delete campaigns[key];
   });
+  createMissingCampaigns(decision, risk, accountId, preview, campaigns);
+  applyLegacyPauses(decision, risk, accountId, preview, campaigns);
   var configs = decision.campaigns.filter(function (cfg) {
-    return !!campaigns[campaignKey(cfg.campaignName)];
+    return !cfg.missing && !!campaigns[campaignKey(cfg.campaignName)];
   }).slice(0, MAX_CAMPAIGNS_PER_RUN);
   var results = [];
   for (var i = 0; i < configs.length; i++) {

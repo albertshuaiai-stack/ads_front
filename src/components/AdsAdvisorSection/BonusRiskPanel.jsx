@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { buildQueryString, requestApi } from '../../lib/adsPortal'
 import { blankRules, draftJson, fields, readDraft, toForm, toRules } from './bonusRisk'
+import ScalePreviewPanel from './ScalePreviewPanel'
+import CapitalPlanFields from './CapitalPlanFields'
 import '../AffiliatePostBackManagementSection/AffiliatePostBackManagementSection.css'
 import './BonusRiskPanel.css'
 
@@ -66,8 +68,14 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
         return
       }
       const rules = toRules(form)
+      if (rules.capitalPlan && !Object.hasOwn(saved.rules, 'capitalPlan')) {
+        throw new Error('当前后端不支持统一限额，请更新服务并重新读取配置。')
+      }
+      const policyNotice = rules.capitalPlan
+        ? '统一限额已选中：启用后，未配置计划、测试或资金触线及复盘 STOP 都可能触发暂停。'
+        : saved.rules.capitalPlan ? '将移除统一资金计划及复盘 STOP 联动。' : ''
       if ((rules.enabled || saved.rules.enabled) && !window.confirm(
-        `确认${rules.enabled ? '应用' : '关闭'} ${saved.owner} 的 BonusArrive 风控？\n保存后后台立即使用新配置。已授权的 Ad Sync 下次运行时可能暂停广告。`
+        `确认${rules.enabled ? '应用' : '关闭'} ${saved.owner} 的 BonusArrive 风控？\n${policyNotice}\n保存后后台立即使用新配置。已授权的 Ad Sync 下次运行时可能暂停广告。`
       )) return
       setBusy(true)
       const data = await requestApi(path, {
@@ -91,7 +99,7 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
     setError('')
     setMessage('')
     try {
-      if (file.size > 100000) throw new Error('文件过大，请选择风控配置 JSON。')
+      if (file.size > 256000) throw new Error('文件过大，请选择风控配置 JSON。')
       const text = await file.text()
       setForm(readDraft(text))
       setMessage(text.includes('bonus-risk-v1')
@@ -126,7 +134,7 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
     )
   }
 
-  return (
+  return (<>
     <form className="bonus-risk" onSubmit={submit}>
       <header>
         <div>
@@ -148,7 +156,7 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
             <div className="risk-auto">单个 Offer 日预算上限<strong>自动计算 · 首单前 $10</strong></div>
             {input('platformDailyUsd')}
             {input('offerPendingUsd')}{input('platformPendingUsd')}
-            <p className="risk-formula">出单后按剩余待确认额度 ÷ ROAS ÷ 距下一批预计确认的天数计算上限（按 45 天估算）。预算不超过上限就不改，超过时降到上限的 80%，逾期未确认仍占额度。未设单个 Offer 待确认上限时，每日最多 $10。</p>
+            <p className="risk-formula">出单后取 $10 × 毛 ROAS 与「剩余待确认额度 ÷ 毛 ROAS ÷ 距下一批确认天数」中的较低值。确认期估计 45 天，逾期仍占额度。未设单个 Offer 待确认上限时最多 $10。合计预算超限才降到最终上限的 80%。</p>
           </div>
         </section>
         <section>
@@ -158,8 +166,11 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
             {input('settledUsd', fields.settledUsd, '0')}
             {input('openingCostUsd', fields.openingCostUsd, '0')}
             {input('zone', '日界时区（与脚本一致）', 'UTC', 'text')}
+            {input('maxInFlightUsd', fields.maxInFlightUsd, '统一限额和试算必填')}
+            <p className="risk-formula">整体上限覆盖共用这笔资金的所有平台。仅填写金额不会开启统一限额。</p>
           </div>
         </section>
+        <CapitalPlanFields plan={form.capitalPlan} onChange={value => change('capitalPlan', value)} />
         <section>
           <div><h4>拒单与禁投</h4><p>首笔转拒即临停。窗口内至少 2 笔转拒，且比例达线才永久禁投。</p>
             <p>比例 = 新转拒单数 ÷（新转拒单数 + 剩余 Pending 单数）。</p></div>
@@ -190,5 +201,6 @@ export default function BonusRiskPanel({ token, owner, local = false }) {
         </div>
       </footer>
     </form>
-  )
+    {form && <ScalePreviewPanel key={saved?.owner ?? 'draft'} form={form} />}
+  </>)
 }
